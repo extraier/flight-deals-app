@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   bareCityName,
+  formatOpenJawAlertBody,
   formatSavingPct,
   hasIataLeak,
   isExtremeOpenJawSaving,
@@ -60,9 +61,12 @@ function assertNoIata(card: OpenJawCard) {
   }
 }
 
-test('12.2% is not extreme and 70% exactly is not either', () => {
+test('59% is hidden and 60% or more is shown', () => {
   assert.equal(isExtremeOpenJawSaving(12.2), false);
-  assert.equal(isExtremeOpenJawSaving(70), false);
+  assert.equal(isExtremeOpenJawSaving(59), false);
+  assert.equal(isExtremeOpenJawSaving(59.99), false);
+  assert.equal(isExtremeOpenJawSaving(60), true);
+  assert.equal(isExtremeOpenJawSaving(70), true);
   assert.equal(isExtremeOpenJawSaving(70.01), true);
   assert.equal(isExtremeOpenJawSaving(81.25), true);
 });
@@ -111,29 +115,39 @@ test('a scanner flag cannot promote a 12.2% fare or hide an 80% fare', () => {
   assert.equal((card.positioningSummary || '').includes('CX'), false);
 });
 
-test('exactly 70% is hidden and just over 70% is shown', () => {
-  const exact = luzhouParisSample({
-    ita: { price: 2000, origin: 'LIS', destination: 'CDG' },
+test('59% is excluded and both 60% and 70% are included', () => {
+  const at59 = luzhouParisSample({
+    origin: { name: '里斯本' },
+    destination: { name: '巴黎' },
+    ita: { price: 3100, origin: 'LIS', destination: 'CDG' },
     positioning: { from: 'HKG', to: 'LIS', price: 1000 },
+    package_total: 4100,
+    hkg_direct_baseline: { price: 10000 },
+    flag: { saving_pct: 59, flagged: true },
+  });
+  const at60 = luzhouParisSample({
+    origin: { name: '馬德里' },
+    destination: { name: '羅馬' },
+    ita: { price: 3000, origin: 'MAD', destination: 'FCO' },
+    positioning: { from: 'HKG', to: 'MAD', price: 1000 },
+    package_total: 4000,
+    hkg_direct_baseline: { price: 10000 },
+    flag: { saving_pct: 10, flagged: false },
+  });
+  const at70 = luzhouParisSample({
+    origin: { name: '巴塞羅那' },
+    destination: { name: '巴黎' },
+    ita: { price: 2000, origin: 'BCN', destination: 'CDG' },
+    positioning: { from: 'HKG', to: 'BCN', price: 1000 },
     package_total: 3000,
     hkg_direct_baseline: { price: 10000 },
     flag: { saving_pct: 70, saving_hkd: 7000, flagged: true },
   });
-  const justOver = luzhouParisSample({
-    origin: { name: '里斯本' },
-    destination: { name: '巴黎' },
-    ita: { price: 1999 },
-    positioning: { from: '香港', to: '里斯本', price: 1000 },
-    package_total: 2999,
-    hkg_direct_baseline: { price: 10000 },
-    flag: { saving_pct: 10, flagged: false },
-  });
-  const view = selectExtremeOpenJawDeals(report([exact, justOver]));
-  assert.equal(view.deals.length, 1);
-  assert.equal(view.deals[0].originCity, '里斯本');
-  assert.equal(view.deals[0].destinationCity, '巴黎');
-  assert.ok(view.deals[0].savingPct > 70);
-  assert.ok(view.deals[0].savingPct < 70.1);
+  const view = selectExtremeOpenJawDeals(report([at59, at60, at70]));
+  assert.deepEqual(view.deals.map((card) => card.originCity), ['巴塞羅那', '馬德里']);
+  assert.equal(view.deals[0].savingPct, 70);
+  assert.equal(view.deals[1].savingPct, 60);
+  assert.equal(view.deals.some((card) => card.originCity === '里斯本'), false);
 });
 
 test('ita.price + positioning.price is the package, not a stale package_total', () => {
@@ -199,6 +213,28 @@ test('city helper strips parenthetical codes and translates known names', () => 
   assert.equal(bareCityName('Hong Kong'), '香港');
   assert.equal(bareCityName('Paris'), '巴黎');
   assert.equal(bareCityName({ code: 'CDG', name: '巴黎 (CDG)' }), '巴黎');
+});
+
+test('alert text lists 60% deals and does not send or link a booking', () => {
+  const view = selectExtremeOpenJawDeals(report([
+    luzhouParisSample(),
+    luzhouParisSample({
+      origin: { name: '馬德里' },
+      destination: { name: '羅馬' },
+      ita: { price: 3000 },
+      positioning: { from: '香港', to: '馬德里', airline: 'CX', price: 1000 },
+      package_total: 4000,
+      hkg_direct_baseline: { price: 10000 },
+    }),
+  ]));
+  const body = formatOpenJawAlertBody(view);
+  assert.match(body, /馬德里 → 羅馬/);
+  assert.match(body, /平 60%/);
+  assert.match(body, /比香港直飛平 60% 或以上/);
+  assert.equal(body.includes('潞州'), false);
+  assert.equal(body.includes('http'), false);
+  assert.equal(body.includes('t.me'), false);
+  assert.equal(formatOpenJawAlertBody(selectExtremeOpenJawDeals(report([luzhouParisSample()]))), '');
 });
 
 test('a hand-built 12.2% card is not visible and an 80% card is', () => {

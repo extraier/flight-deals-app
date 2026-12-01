@@ -1,15 +1,15 @@
 /**
  * Extreme open-jaw (開口機票) fares from the ITA Matrix daily report.
  *
- * A card is shown only when the package (ITA fare + positioning flight) is
- * more than 70% below the Hong Kong direct baseline. The scanner's own
+ * A card is shown when the package (ITA fare + positioning flight) is
+ * at least 60% below the Hong Kong direct baseline. The scanner's own
  * flag (about 10% / HK$500) is ignored.
  *
  * User-facing city strings are bare Chinese names. IATA codes are never
  * returned on a card.
  */
 
-export const EXTREME_SAVING_PCT = 70;
+export const EXTREME_SAVING_PCT = 60;
 
 export interface OpenJawCard {
   id: string;
@@ -20,7 +20,7 @@ export interface OpenJawCard {
   positioningSummary: string | null;
   packagePrice: number;
   directPrice: number;
-  /** Unrounded. A card is visible only when this is greater than 70. */
+  /** Unrounded. A card is visible when this is at least 60. */
   savingPct: number;
   savingHkd: number;
 }
@@ -146,7 +146,7 @@ const AIRLINE_ZH: Record<string, string> = {
 };
 
 export function isExtremeOpenJawSaving(pct: number): boolean {
-  return Number.isFinite(pct) && pct > EXTREME_SAVING_PCT;
+  return Number.isFinite(pct) && pct >= EXTREME_SAVING_PCT;
 }
 
 export function formatSavingPct(pct: number): string {
@@ -154,7 +154,7 @@ export function formatSavingPct(pct: number): string {
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
 }
 
-/** Cards the page is allowed to render. 70% exactly, and anything lower, is dropped. */
+/** Cards the page is allowed to render. Anything under 60% is dropped. */
 export function visibleOpenJawCards(deals: readonly OpenJawCard[]): OpenJawCard[] {
   return deals.filter((d) => isExtremeOpenJawSaving(d.savingPct));
 }
@@ -189,6 +189,39 @@ export function selectExtremeOpenJawDeals(report: unknown): OpenJawReportView {
     scanned: rows.length,
     deals,
   };
+}
+
+/**
+ * Text for a later Telegram sender. Empty when nothing is at least 60% off.
+ * This does not send, and it does not include a booking link.
+ */
+export function formatOpenJawAlertBody(view: OpenJawReportView): string {
+  const deals = visibleOpenJawCards(view.deals);
+  if (deals.length === 0) return '';
+  const lines = [
+    '開口機票',
+    `比香港直飛平 ${EXTREME_SAVING_PCT}% 或以上`,
+  ];
+  const reportDate = formatReportDate(view.date);
+  if (reportDate) lines.push(reportDate);
+  lines.push('');
+  for (const card of deals) {
+    lines.push(card.title);
+    if (card.dateLabel) lines.push(card.dateLabel);
+    lines.push(
+      `組合 HK$${Math.round(card.packagePrice).toLocaleString('en-HK')} · 平常直飛 HK$${Math.round(card.directPrice).toLocaleString('en-HK')} · 平 ${formatSavingPct(card.savingPct)}%`,
+    );
+    if (card.positioningSummary) lines.push(card.positioningSummary);
+    lines.push('');
+  }
+  lines.push('未能在此訂位 · 開口機票只供參考');
+  return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`;
+}
+
+function formatReportDate(date: string | null): string {
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return '';
+  const [year, month, day] = date.split('-').map(Number);
+  return `${year}年${month}月${day}日`;
 }
 
 function cardFromRow(row: unknown): OpenJawCard | null {

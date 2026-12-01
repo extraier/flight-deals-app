@@ -87,7 +87,7 @@ export default function OpenJawPage() {
         <div className="mb-6 text-center">
           <h1 className="text-3xl font-bold tracking-tight text-foreground">🎫 開口機票</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            先飛到另一個城市再開票 · 只顯示比香港直飛平常價平超過七成的組合
+            先飛到另一個城市再開票 · 只顯示比香港直飛平常價平六成或以上的組合
           </p>
           {updated && (
             <p className="mt-1 text-xs text-muted-foreground/80 inline-flex items-center gap-1">
@@ -118,7 +118,7 @@ export default function OpenJawPage() {
               <div className="text-4xl mb-3" aria-hidden>🎫</div>
               <p className="text-lg font-medium text-foreground">暫時未有極端開口機票</p>
               <p className="text-sm text-muted-foreground mt-2 max-w-md mx-auto">
-                而家沒有比平常香港直飛平超過七成的開口組合。平到咁先會顯示喺度，一般價差唔會出現。
+                而家沒有比平常香港直飛平六成或以上的開口組合。平到咁先會顯示喺度，一般價差唔會出現。
               </p>
             </CardContent>
           </Card>

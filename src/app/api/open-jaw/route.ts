@@ -5,8 +5,8 @@
  * (FLI_DATA_DIR, default /volume1/flight-scanner), not in the git bundle.
  *   ita-matrix/daily/latest.json
  *
- * Only rows whose package (ita.price + positioning.price) is more than
- * 70% below hkg_direct_baseline.price are returned. A missing report is
+ * Only rows whose package (ita.price + positioning.price) is at least
+ * 60% below hkg_direct_baseline.price are returned. A missing report is
  * an empty list — that is a normal state, not an error.
  */
 
