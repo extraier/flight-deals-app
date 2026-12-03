@@ -16,7 +16,7 @@ The WP password is read from the `COMPRETIGER_WP_PASSWORD` env var. See
 
 ## Run
 ```sh
-export COMPRETIGER_WP_PASSWORD="xxxx xxxx xxxx xxxx xxxx xxxx"
+export COMPRETIGER_WP_PASSWORD="<WordPress application password>"
 python3 main.py --dry-run   # preview
 python3 main.py --limit 5   # post up to 5 drafts
 ```

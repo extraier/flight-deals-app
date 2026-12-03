@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import os
 """
 HKJC + Polymarket Odds Scanner v3
 - Match Polymarket games with HKJC matches
@@ -15,7 +16,7 @@ from pathlib import Path
 
 # Config
 WP_USER = "Comparetiger"
-WP_APP_PASSWORD = "ohWl WFCL g0rd RwJo kqle Ibep"
+WP_APP_PASSWORD = os.environ.get('WP_APP_PASSWORD', '')  # never hardcode; revoked 2026-12-04
 WP_PAGE_ID = "99999"
 HKJC_URL = "https://info.cld.hkjc.com/graphql/base/"
 HISTORY_DIR = "/tmp/odds_history"

@@ -31,7 +31,7 @@ ROUTE_DELAY = int(os.environ.get('ROUTE_DELAY_SECONDS', '2'))
 
 # WordPress config
 WP_USER = "Comparetiger"
-WP_APP_PASSWORD = "ohWl WFCL g0rd RwJo kqle Ibep"
+WP_APP_PASSWORD = os.environ.get('WP_APP_PASSWORD', '')  # never hardcode; revoked 2026-12-04
 WP_PAGE = "5161"
 
 CITY_NAMES = {

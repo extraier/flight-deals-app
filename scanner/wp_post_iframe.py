@@ -22,7 +22,7 @@ import sys
 import urllib.request
 
 WP_USER = "Comparetiger"
-WP_APP_PASSWORD = "ohWl WFCL g0rd RwJo kqle Ibep"
+WP_APP_PASSWORD = os.environ.get('WP_APP_PASSWORD', '')  # never hardcode; revoked 2026-12-04
 WP_PAGE = "5161"
 # 2026-08-17: switch from raw vercel.app URL to the custom domain.
 # The old .vercel.app URL was 14d stale; flight.comparetiger.com alias
