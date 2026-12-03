@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-import os
 """
 HKJC + Polymarket Odds Scanner v3
 - Match Polymarket games with HKJC matches
 - Show up/down trend vs last hour
 - Traditional Chinese + HKT time
 """
+import os
 import json
 import requests
 import base64
