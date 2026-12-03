@@ -634,6 +634,24 @@ print(f"First-detected: {stamped} new entries stamped, {cleared} cleared (no lon
 print(f"Pending scans: {pending} route(s) waiting for detail confirmation")
 print(f"Pending-first-seen: {before_pgc - len(pending_first_seen_map)} stale entries GC'd")
 
+# 2026-12-04: fill flight=None dates with airline / times / direct flag from
+# the Travelpayouts fares DB (Google detail scanners are off since Aug).
+# Runs last so drop / pending logic above still sees Google-only detail.
+# Fail-safe: any problem leaves the export exactly as before.
+try:
+    import sys as _sys
+    _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    _sys.path.insert(0, '/data')
+    import tp_enrich
+    _tp_db = os.environ.get('TP_FARES_DB') or next(
+        (p for p in ('/data/travelpayouts/travelpayouts_fares.db',
+                     '/volume1/flight-scanner/travelpayouts/travelpayouts_fares.db')
+         if os.path.exists(p)), None)
+    if _tp_db and os.environ.get('TP_ENRICH', '1') != '0':
+        tp_enrich.enrich(output, 'HKG', _tp_db)
+except Exception as _e:
+    print(f"[tp_enrich] skipped: {_e}")
+
 with open('/data/all_dates.json', 'w') as f:
     json.dump({'results': output, 'generated': now_iso}, f, default=str, ensure_ascii=False)
 print("Written /data/all_dates.json")
