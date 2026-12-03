@@ -8,6 +8,28 @@ import json
 import os
 from datetime import datetime, timedelta
 
+def _stamp_from_scan(dates, now_iso):
+    """Stamp firstDetected from cheapest date last_verified (NAS local HKT)."""
+    try:
+        raw = (dates or [{}])[0].get('last_verified')
+        if not raw:
+            return now_iso
+        s = str(raw).strip()
+        if not s:
+            return now_iso
+        if s.endswith('Z'):
+            dt = datetime.fromisoformat(s.replace('Z', ''))
+            return dt.strftime('%Y-%m-%dT%H:%M:%S') + 'Z'
+        if s.endswith('+08:00'):
+            s = s[:-6]
+        s = s.replace('T', ' ').strip()
+        dt = datetime.strptime(s[:19], '%Y-%m-%d %H:%M:%S')
+        utc = dt - timedelta(hours=8)
+        return utc.strftime('%Y-%m-%dT%H:%M:%S') + 'Z'
+    except Exception:
+        return now_iso
+
+
 DB_PATH = '/data/fli_calendar.db'
 
 CITY_NAME_CN = {
@@ -178,22 +200,61 @@ for days in [1, 4, 7]:
     label = f"{days}d"
     targets[label] = d
 
-# Build hist[route][dep_date][label] = price
-hist = {}   # hist[route][dep_date][label] = price
+# Hermes 2026-11-06 scan-logic #1: STAY-AWARE + MIN(price) hist (was last-row-wins).
+hist_stay = {}  # hist_stay[route][dep_date][stay][label] = {price, fallback}
+hist = {}       # hist[route][dep_date][label] = MIN-across-stays {price, fallback}
 for label, rd in targets.items():
     if rd not in all_dates:
         continue
     c2.execute("""
-        SELECT route, dep_date, price
+        SELECT route, dep_date,
+               CAST(julianday(ret_date) - julianday(dep_date) AS INTEGER) AS stay_days,
+               MIN(price) AS price
         FROM historical_prices
         WHERE departure='HKG' AND recorded_date=?
+          AND ret_date IS NOT NULL AND dep_date IS NOT NULL
+        GROUP BY route, dep_date, stay_days
     """, (rd,))
-    for route, dep_date, price in c2.fetchall():
-        if route not in hist:
-            hist[route] = {}
-        if dep_date not in hist[route]:
-            hist[route][dep_date] = {}
-        hist[route][dep_date][label] = price
+    for route, dep_date, stay_days, price in c2.fetchall():
+        if price is None or stay_days is None:
+            continue
+        stay = int(stay_days)
+        hist_stay.setdefault(route, {}).setdefault(dep_date, {}).setdefault(stay, {})[label] = {
+            'price': price, 'fallback': False,
+        }
+        bucket = hist.setdefault(route, {}).setdefault(dep_date, {})
+        prev = bucket.get(label)
+        if prev is None or price < prev['price']:
+            bucket[label] = {'price': price, 'fallback': False}
+
+# Fallback pass: fill missing 1d/4d from older snapshots (mirror SZX)
+for days_late, days_early in [(1, 4), (4, 7)]:
+    late_label = f"{days_late}d"
+    early_label = f"{days_early}d"
+    for route, by_dep in hist_stay.items():
+        for dep_date, by_stay in by_dep.items():
+            for stay, labels in by_stay.items():
+                if late_label not in labels and early_label in labels:
+                    labels[late_label] = {
+                        'price': labels[early_label]['price'],
+                        'fallback': True,
+                        'fallback_from': early_label,
+                    }
+    for route, by_dep in hist.items():
+        for dep_date, labels in by_dep.items():
+            if late_label not in labels and early_label in labels:
+                labels[late_label] = {
+                    'price': labels[early_label]['price'],
+                    'fallback': True,
+                    'fallback_from': early_label,
+                }
+
+def _hist_for_date(route, dep_date, stay=None):
+    if stay is not None:
+        same = (hist_stay.get(route, {}).get(dep_date, {}) or {}).get(int(stay))
+        if same:
+            return same
+    return hist.get(route, {}).get(dep_date, {}) or {}
 
 conn2.close()
 
@@ -226,7 +287,11 @@ for r in detail_rows:
     detail_scan_time = r[12]  # Hermes 2026-08-07: see fallback path
     if route not in dates_map:
         dates_map[route] = {}
-    h = hist.get(route, {}).get(dep_date, {})
+    try:
+        _stay = (datetime.strptime(ret_date, '%Y-%m-%d') - datetime.strptime(dep_date, '%Y-%m-%d')).days
+    except Exception:
+        _stay = None
+    h = _hist_for_date(route, dep_date, _stay)
     dates_map[route][dep_date] = {
         'price': price,
         'ret_date': ret_date,
@@ -240,7 +305,7 @@ for r in detail_rows:
             'return_dep_time': ret_dep,
             'return_arr_time': ret_arr,
         },
-        'history': h,   # e.g. {'1d': 1300, '4d': 1250}
+        'history': h,   # stay-aware dicts {'1d': {price, fallback}, ...}
         'last_verified': detail_scan_time,  # Hermes 2026-08-07: freshness badge
     }
 
@@ -248,7 +313,11 @@ for r in fallback_rows:
     route, dep_date, ret_date, price, scan_time = r
     if route not in dates_map:
         dates_map[route] = {}
-    h = hist.get(route, {}).get(dep_date, {})
+    try:
+        _stay = (datetime.strptime(ret_date, '%Y-%m-%d') - datetime.strptime(dep_date, '%Y-%m-%d')).days
+    except Exception:
+        _stay = None
+    h = _hist_for_date(route, dep_date, _stay)
     dates_map[route][dep_date] = {
         'price': price,
         'ret_date': ret_date,
@@ -277,21 +346,36 @@ for route, dates in dates_map.items():
     # Collect all unique departure months
     months = sorted(set(int(d['ret_date'].split('-')[1] if d['ret_date'] else '01') for d in dates.values()))
 
-    # Sort dates by price
-    sorted_dates = sorted(dates.items(), key=lambda x: x[1]['price'])
+    # Hermes 2026-09-15: drop dep_dates that already passed (today's UTC date).
+    # Without this, frozen July prices from past dep_dates leak into
+    # cheapestDates and the bot fabricates "vs昨日" phantom drops.
+    from datetime import datetime, timezone
+    _today_utc = datetime.now(timezone.utc).date().isoformat()
+    sorted_dates = sorted(
+        [(dd, d) for dd, d in dates.items() if dd >= _today_utc],
+        key=lambda x: x[1]['price'],
+    )
 
     date_list = []
     for dep_date, d in sorted_dates[:30]:
         h = d['history']
         # Compute price changes
+        # BASELINE_GUARD_1_5X + stay-aware dict hist (Hermes 2026-11-06 #1/#6)
         changes = {}
+        _typ_guard = float((route_info.get(route) or {}).get('typical') or 0)
         for label in ['1d', '4d', '7d']:
             if label in h:
-                old_price = h[label]
+                entry = h[label]
+                old_price = entry['price'] if isinstance(entry, dict) else entry
+                if _typ_guard > 0 and old_price > 1.5 * _typ_guard:
+                    continue
                 curr_price = d['price']
                 diff = curr_price - old_price
                 pct = round(diff / old_price * 100, 1) if old_price else 0
-                changes[label] = {'price': old_price, 'diff': diff, 'pct': pct}
+                changes[label] = {
+                    'price': old_price, 'diff': diff, 'pct': pct,
+                    'fallback': entry.get('fallback', False) if isinstance(entry, dict) else False,
+                }
 
         dep_y, dep_m, dep_d = dep_date.split('-')
         ret = d['ret_date']
@@ -327,7 +411,7 @@ for route, dates in dates_map.items():
     region = REGION_CN.get(region_en, '東亞')
     output.append({
         'route': route,
-        'destination': {'code': code, 'name': f'{city_name} ({code})', 'region': region},
+        'destination': {'code': code, 'name': city_name, 'region': region},
         'price': sorted_dates[0][1]['price'] if sorted_dates else 0,
         'typicalPrice': typical,
         'cheapestDates': date_list,
@@ -362,12 +446,19 @@ for o in output:
 # that are missing detail/baseline — a heuristic signal for "still scanning".
 FIRST_DETECTED_PATH = '/data/drop_first_detected.json'
 FIRST_DETECTED_MAX_AGE_DAYS = 14
+# Hermes 2026-10-01: grace period before clearing a stamp on a brief bounce.
+# Without this, routes that oscillate between drop / no-drop across cycles
+# (e.g. ICN went 0.0% → -1.2% → -0.3% → -7.7% over a few hours) keep
+# losing their firstDetected stamp and rendering as "首次發現: 2分鐘前"
+# even though the underlying drop episode started days ago.
+FIRST_DETECTED_CLEAR_GRACE_HOURS = 24
 # Hermes 2026-07-09: if calendar price is <= this fraction of typical, we
 # call it a likely drop even without baseline confirmation. 0.85 matches
 # the Telegram "🟢 平過典型" threshold (15% below typical), but applied
 # here to the *cheapest* date as a soft drop signal.
 PENDING_PRICE_RATIO = 0.85
-now_iso = datetime.now().isoformat()
+# Hermes 2026-09-21: write UTC with explicit Z suffix
+now_iso = datetime.utcnow().isoformat() + "Z"
 try:
     with open(FIRST_DETECTED_PATH) as _f:
         first_detected_map = json.load(_f)
@@ -415,30 +506,50 @@ for o in output:
     today_low = (dates[0].get('price') or 0) if dates else 0
     yest_low = None
     yest_period = None
-    for _p in ('1d', '4d', '7d'):
-        _bp = (dates[0].get('history') or {}).get(_p, {}).get('price') if dates else None
+    # Hermes 2026-11-14: only a real (non-fallback) 1d may stamp
+    # dropAmount / firstDetected / dropPct. 4d/7d stay on the date
+    # object for display but must not fire a drop stamp when 1d is
+    # missing, empty, or fallback=True (copied from 4d/7d).
+    _hist0 = (dates[0].get('history') or {}) if dates else {}
+    _entry_1d = _hist0.get('1d') or {}
+    if isinstance(_entry_1d, dict) and not _entry_1d.get('fallback'):
+        _bp = _entry_1d.get('price')
         if _bp and _bp > 0:
             yest_low = _bp
-            yest_period = _p
-            break
+            yest_period = '1d'
     drop_pct = ((today_low - yest_low) / yest_low * 100) if (yest_low and yest_low > 0 and today_low > 0) else 0
 
     key = f"HKG→{o.get('destination', {}).get('code', '')}"
     if drop_pct <= -1.0:
         # Active drop — stamp if missing
         if key not in first_detected_map:
-            first_detected_map[key] = now_iso
+            first_detected_map[key] = _stamp_from_scan(dates, now_iso)
             stamped += 1
         o['firstDetected'] = first_detected_map[key]
     else:
-        # No active drop — clear the stamp so the deals page stops showing
-        # this route as an active alert. (Pre-2026-06-23 bug: the stamp was
-        # kept for 14d, producing "2 days ago" ghost alerts on PUS and other
-        # routes that had already rebounded.)
+        # Hermes 2026-10-01: defer clear by FIRST_DETECTED_CLEAR_GRACE_HOURS so
+        # brief bounces don't reset firstDetected to "now" on re-entry. Only
+        # clear if the existing stamp is older than the grace period AND no
+        # current drop. (Pre-2026-06-23 bug: the stamp was kept for 14d,
+        # producing "2 days ago" ghost alerts on PUS and other routes that
+        # had already rebounded.)
         if key in first_detected_map:
-            del first_detected_map[key]
-            cleared += 1
-        o['firstDetected'] = None
+            try:
+                from datetime import datetime as _dt
+                stamped_at = _dt.fromisoformat(first_detected_map[key].replace('Z', '+00:00'))
+                age_hours = (datetime.now() - stamped_at.replace(tzinfo=None)).total_seconds() / 3600
+            except Exception:
+                age_hours = 999
+            if age_hours >= FIRST_DETECTED_CLEAR_GRACE_HOURS:
+                del first_detected_map[key]
+                cleared += 1
+                o['firstDetected'] = None
+            else:
+                # Still within grace — keep the stamp so user sees the
+                # original firstDetected, not a fresh re-stamp.
+                o['firstDetected'] = first_detected_map[key]
+        else:
+            o['firstDetected'] = None
 
     # Always stamp destination-level drop numbers on the route so the
     # client can display them without re-deriving single-date comparisons.
