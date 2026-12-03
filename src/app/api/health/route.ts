@@ -96,6 +96,56 @@ interface DepReport {
   status: 'ok' | 'stale' | 'critical' | 'unknown';
   worstAgeSec: number;
   evaluatedAtMs: number;
+  scan: ScanFreshness;
+}
+
+// 2026-12-04: the export re-runs every ~5 min even when every Google
+// request is throttled, so all_dates*.json mtime stays "fresh" while the
+// prices underneath stop changing. Track when the scanner last WROTE to
+// its database instead: fli_calendar.db (+ -wal when WAL is active).
+// If that is old, the scan is stalled no matter how fresh the JSON looks.
+interface ScanFreshness {
+  lastWriteSec: number | null;
+  ageSec: number | null;
+  staleAfterSec: number;
+  criticalAfterSec: number;
+  status: 'ok' | 'stale' | 'critical' | 'unknown';
+}
+
+const SCAN_STALE_AFTER_SEC =
+  Number(process.env.HEALTH_SCAN_STALE_AFTER_SEC) || 6 * 3600;
+const SCAN_CRITICAL_AFTER_SEC =
+  Number(process.env.HEALTH_SCAN_CRITICAL_AFTER_SEC) || 24 * 3600;
+
+async function probeScanFreshness(nowMs: number): Promise<ScanFreshness> {
+  const base = path.join(FLI_DATA_DIR, 'fli_calendar.db');
+  let lastWriteSec: number | null = null;
+  for (const p of [base, `${base}-wal`]) {
+    try {
+      const st = await fs.stat(p);
+      const sec = Math.round(st.mtimeMs / 1000);
+      if (lastWriteSec == null || sec > lastWriteSec) lastWriteSec = sec;
+    } catch {
+      // -wal is absent when the DB is checkpointed/closed; that's fine.
+    }
+  }
+  const age = ageSec(lastWriteSec, nowMs);
+  let status: ScanFreshness['status'] = 'unknown';
+  if (age != null) {
+    status =
+      age >= SCAN_CRITICAL_AFTER_SEC
+        ? 'critical'
+        : age >= SCAN_STALE_AFTER_SEC
+          ? 'stale'
+          : 'ok';
+  }
+  return {
+    lastWriteSec,
+    ageSec: age,
+    staleAfterSec: SCAN_STALE_AFTER_SEC,
+    criticalAfterSec: SCAN_CRITICAL_AFTER_SEC,
+    status,
+  };
 }
 
 // Detect CJK Unified Ideographs (the most common Chinese character range).
@@ -301,6 +351,7 @@ export async function GET(request: NextRequest) {
     status: 'unknown',
     worstAgeSec: 0,
     evaluatedAtMs: Date.now(),
+    scan: await probeScanFreshness(Date.now()),
   };
 
   let worstAge = 0;
@@ -335,6 +386,13 @@ export async function GET(request: NextRequest) {
     report.worstAgeSec = worstAge;
   }
 
+  // A stalled scan downgrades an otherwise-healthy export. 'unknown' scan
+  // (DB not readable from this process) never changes the status.
+  const RANK = { unknown: 0, ok: 1, stale: 2, critical: 3 } as const;
+  if (RANK[report.scan.status] > RANK[report.status] && report.status !== 'unknown') {
+    report.status = report.scan.status as DepReport['status'];
+  }
+
   const httpStatus =
     report.status === 'critical' ? 503 : report.status === 'stale' ? 200 : 200;
 
@@ -344,6 +402,7 @@ export async function GET(request: NextRequest) {
       'Cache-Control': 'no-store',
       'X-Health-Status': report.status,
       'X-Data-Age-Sec': String(report.worstAgeSec),
+      'X-Scan-Age-Sec': String(report.scan.ageSec ?? -1),
     },
   });
 }
