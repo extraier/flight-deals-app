@@ -77,7 +77,7 @@ interface Deal {
     day: number; month: number; year: number;
     price: number; stay: number | null;
     history?: Record<string, { price: number; diff: number; pct: number }>;
-    flight?: { airline?: string; flight_no?: string; dep_time?: string } | null;
+    flight?: { airline?: string; flight_no?: string; dep_time?: string; stops?: number | null; return_stops?: number | null } | null;
   }>;
   totalDestinations?: number;
 }
@@ -93,7 +93,7 @@ interface DropRow {
   newPrice: number;        // today's lowest
   dropAmount: number;      // oldPrice - newPrice (positive = drop)
   dropPct: number;         // round((oldPrice - newPrice) / oldPrice * 100)
-  cheapestDate: { day: number; month: number; year: number; stay: number | null; airline?: string; dep_time?: string };
+  cheapestDate: { day: number; month: number; year: number; stay: number | null; airline?: string; dep_time?: string; stops?: number | null; return_stops?: number | null };
   typicalPrice?: number;
   discountVsTypical?: number; // pct off the typical price (informational)
   // Hermes 2026-09-29: timestamp sources so every card shows a "首次發現" label.
@@ -440,6 +440,7 @@ function buildDropList(
         day: cd.day, month: cd.month, year: cd.year,
         stay: cd.stay ?? null,
         airline: f?.airline, dep_time: f?.dep_time,
+        stops: f?.stops, return_stops: f?.return_stops,
       },
       typicalPrice: typical,
       discountVsTypical,
@@ -496,6 +497,7 @@ function buildDropList(
         day: cd.day, month: cd.month, year: cd.year,
         stay: cd.stay ?? null,
         airline: f?.airline, dep_time: f?.dep_time,
+        stops: f?.stops, return_stops: f?.return_stops,
       },
       typicalPrice: typical,
       discountVsTypical,
@@ -769,6 +771,17 @@ const AIRLINE_NAMES: Record<string, string> = {
   'KQ': '肯亞航空',
   'SK': '北歐航空',
 };
+
+// 2026-12-04: 直航 / 轉機 tag. Shown only when the stop count is known
+// (Travelpayouts fill-in or a detail scan); unknown dates show nothing.
+function stopsLabel(stops?: number | null, returnStops?: number | null): string | null {
+  if (typeof stops !== 'number') return null;
+  if (stops === 0) {
+    if (returnStops == null || returnStops === 0) return '直航';
+    return `去程直航・回程轉機${returnStops}次`;
+  }
+  return `轉機${stops}次`;
+}
 
 function airlineLabel(code: string): string {
   const name = AIRLINE_NAMES[code];
@@ -1454,6 +1467,9 @@ hkgMerged = (() => {
                                   )}
                                   {r.cheapestDate.dep_time && (
                                     <span className="mr-2">🕒 {r.cheapestDate.dep_time}</span>
+                                  )}
+                                  {stopsLabel(r.cheapestDate.stops, r.cheapestDate.return_stops) && (
+                                    <span className="mr-2">{stopsLabel(r.cheapestDate.stops, r.cheapestDate.return_stops)}</span>
                                   )}
                                   {r.cheapestDate.stay && (
                                     <span>📅 {r.cheapestDate.stay} 日</span>
