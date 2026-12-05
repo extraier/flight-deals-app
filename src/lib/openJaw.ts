@@ -406,6 +406,7 @@ interface PositioningLeg {
   airline: unknown;
   date: unknown;
   direction: string;
+  estimated: boolean;
 }
 
 function legLine(leg: PositioningLeg, fromCity: string, toCity: string): string {
@@ -413,7 +414,7 @@ function legLine(leg: PositioningLeg, fromCity: string, toCity: string): string 
     fromCity && toCity ? `${fromCity} → ${toCity}` : '',
     airlineName([leg.airline]),
     formatShortDate(normalizeDate(leg.date)),
-    leg.price != null ? `HK$${Math.round(leg.price).toLocaleString('en-HK')}` : '',
+    leg.price != null ? `${leg.estimated ? '約 ' : ''}HK$${Math.round(leg.price).toLocaleString('en-HK')}` : '',
   ].filter(Boolean);
   return bits.join(' · ');
 }
@@ -484,6 +485,7 @@ function collectPositioning(row: Record<string, unknown>): PositioningLeg[] {
       airline: src.airline ?? src.carrier ?? src.airlines,
       date: src.date ?? src.depart_date ?? src.departure_date ?? src.outbound_date,
       direction: typeof src.direction === 'string' ? src.direction : 'out',
+      estimated: src.estimated === true,
     });
   }
   return legs;

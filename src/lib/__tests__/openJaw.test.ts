@@ -347,3 +347,11 @@ test('ITA Matrix URL decodes to the right round trip', () => {
   assert.equal(search.slices[0].dates.departureDate, '2027-01-06');
   assert.equal(search.slices[0].dates.returnDate, '2027-01-13');
 });
+
+test('an estimated return leg is shown with 約', () => {
+  const view = selectExtremeOpenJawDeals(report([v2Row({ positioning: [
+    { direction: 'out', from: 'HKG', to: 'CJU', date: '2027-01-05', price: 1000, airline: 'UO' },
+    { direction: 'back', from: 'CJU', to: 'HKG', date: '2027-01-15', price: 1100, airline: 'UO', estimated: true },
+  ] })]));
+  assert.equal(view.deals[0].returnSummary, '濟州 → 香港 · 香港快運 · 1月15日 · 約 HK$1,100');
+});
