@@ -1,4 +1,4 @@
-// Extreme 開口機票 threshold.
+// 開口機票 thresholds (v2, 6 Dec 2026): >= 25% AND >= HK$1,500 cheaper, both positioning legs counted.
 //
 // Run with:
 //   node --experimental-strip-types --no-warnings --test src/lib/__tests__/openJaw.test.ts
@@ -10,7 +10,9 @@ import {
   formatOpenJawAlertBody,
   formatSavingPct,
   hasIataLeak,
+  isExtremeOpenJawDeal,
   isExtremeOpenJawSaving,
+  itaMatrixUrl,
   selectExtremeOpenJawDeals,
   visibleOpenJawCards,
   type OpenJawCard,
@@ -56,19 +58,26 @@ function report(rows: unknown[]) {
 }
 
 function assertNoIata(card: OpenJawCard) {
-  for (const value of [card.title, card.originCity, card.destinationCity, card.dateLabel, card.positioningSummary || '']) {
+  for (const value of [
+    card.title, card.originCity, card.destinationCity, card.dateLabel, card.positioningSummary || '',
+    card.airline, card.outboundSummary || '', card.returnSummary || '',
+  ]) {
     assert.equal(hasIataLeak(value), false, value);
   }
 }
 
-test('59% is hidden and 60% or more is shown', () => {
+test('under 25% is hidden and 25% or more is shown', () => {
   assert.equal(isExtremeOpenJawSaving(12.2), false);
-  assert.equal(isExtremeOpenJawSaving(59), false);
-  assert.equal(isExtremeOpenJawSaving(59.99), false);
+  assert.equal(isExtremeOpenJawSaving(24.99), false);
+  assert.equal(isExtremeOpenJawSaving(25), true);
   assert.equal(isExtremeOpenJawSaving(60), true);
-  assert.equal(isExtremeOpenJawSaving(70), true);
-  assert.equal(isExtremeOpenJawSaving(70.01), true);
   assert.equal(isExtremeOpenJawSaving(81.25), true);
+});
+
+test('a deal needs both 25% and HK$1,500', () => {
+  assert.equal(isExtremeOpenJawDeal(30, 1499), false);
+  assert.equal(isExtremeOpenJawDeal(24.9, 5000), false);
+  assert.equal(isExtremeOpenJawDeal(25, 1500), true);
 });
 
 test('the 潞州–巴黎 12.2% sample does not become a card', () => {
@@ -115,22 +124,22 @@ test('a scanner flag cannot promote a 12.2% fare or hide an 80% fare', () => {
   assert.equal((card.positioningSummary || '').includes('CX'), false);
 });
 
-test('59% is excluded and both 60% and 70% are included', () => {
+test('24% is excluded and both 25% and 70% are included', () => {
   const at59 = luzhouParisSample({
     origin: { name: '里斯本' },
     destination: { name: '巴黎' },
-    ita: { price: 3100, origin: 'LIS', destination: 'CDG' },
+    ita: { price: 6600, origin: 'LIS', destination: 'CDG' },
     positioning: { from: 'HKG', to: 'LIS', price: 1000 },
-    package_total: 4100,
+    package_total: 7600,
     hkg_direct_baseline: { price: 10000 },
-    flag: { saving_pct: 59, flagged: true },
+    flag: { saving_pct: 24, flagged: true },
   });
   const at60 = luzhouParisSample({
     origin: { name: '馬德里' },
     destination: { name: '羅馬' },
-    ita: { price: 3000, origin: 'MAD', destination: 'FCO' },
+    ita: { price: 6500, origin: 'MAD', destination: 'FCO' },
     positioning: { from: 'HKG', to: 'MAD', price: 1000 },
-    package_total: 4000,
+    package_total: 7500,
     hkg_direct_baseline: { price: 10000 },
     flag: { saving_pct: 10, flagged: false },
   });
@@ -146,7 +155,7 @@ test('59% is excluded and both 60% and 70% are included', () => {
   const view = selectExtremeOpenJawDeals(report([at59, at60, at70]));
   assert.deepEqual(view.deals.map((card) => card.originCity), ['巴塞羅那', '馬德里']);
   assert.equal(view.deals[0].savingPct, 70);
-  assert.equal(view.deals[1].savingPct, 60);
+  assert.equal(view.deals[1].savingPct, 25);
   assert.equal(view.deals.some((card) => card.originCity === '里斯本'), false);
 });
 
@@ -162,7 +171,7 @@ test('bare Chinese names only, including when the report has codes alone', () =>
     {
       ita: { price: 100, origin: 'LIS', destination: 'CDG' },
       positioning: { from: 'HKG', to: 'LIS', airline: 'TP', price: 100, date: '2026-12-16' },
-      hkg_direct_baseline: { price: 1000 },
+      hkg_direct_baseline: { price: 3000 },
       date_range: '16–26 Dec 2026',
       flag: { saving_pct: 10, flagged: false },
     },
@@ -170,7 +179,7 @@ test('bare Chinese names only, including when the report has codes alone', () =>
       ita: { price: 100, origin: 'XYZ', destination: 'CDG' },
       positioning: { from: 'SZX', to: 'XYZ', price: 50 },
       package_total: 150,
-      hkg_direct_baseline: { price: 1000 },
+      hkg_direct_baseline: { price: 3000 },
       depart_date: '2026-12-16',
       return_date: '2026-12-26',
     },
@@ -185,9 +194,11 @@ test('bare Chinese names only, including when the report has codes alone', () =>
   assert.equal((lisbon.positioningSummary || '').includes('TP'), false);
   assert.equal(unknown?.destinationCity, '巴黎');
   for (const card of view.deals) assertNoIata(card);
-  assert.equal(JSON.stringify(view).includes('XYZ'), false);
-  assert.equal(JSON.stringify(view.deals).includes('HKG'), false);
-  assert.equal(JSON.stringify(view.deals).includes('CDG'), false);
+  // Codes may only appear inside the two search URLs, never in displayed text.
+  const textOnly = view.deals.map(({ itaUrl: _i, googleFlightsUrl: _g, ...rest }) => rest);
+  assert.equal(JSON.stringify(textOnly).includes('XYZ'), false);
+  assert.equal(JSON.stringify(textOnly).includes('HKG'), false);
+  assert.equal(JSON.stringify(textOnly).includes('CDG'), false);
 });
 
 test('深圳 can be the open-jaw city, not only the home airport', () => {
@@ -195,7 +206,7 @@ test('深圳 can be the open-jaw city, not only the home airport', () => {
     {
       ita: { price: 200, origin: 'SZX', destination: 'NRT' },
       positioning: { from: 'HKG', to: 'SZX', price: 100 },
-      hkg_direct_baseline: { price: 2000 },
+      hkg_direct_baseline: { price: 3000 },
       depart_date: '2026-12-02',
       return_date: '2026-12-09',
     },
@@ -215,7 +226,7 @@ test('city helper strips parenthetical codes and translates known names', () => 
   assert.equal(bareCityName({ code: 'CDG', name: '巴黎 (CDG)' }), '巴黎');
 });
 
-test('alert text lists 60% deals and does not send or link a booking', () => {
+test('alert text lists passing deals and does not send or link a booking', () => {
   const view = selectExtremeOpenJawDeals(report([
     luzhouParisSample(),
     luzhouParisSample({
@@ -230,7 +241,7 @@ test('alert text lists 60% deals and does not send or link a booking', () => {
   const body = formatOpenJawAlertBody(view);
   assert.match(body, /馬德里 → 羅馬/);
   assert.match(body, /平 60%/);
-  assert.match(body, /比香港直飛平 60% 或以上/);
+  assert.match(body, /比香港出發平 25% 及 HK\$1,500 或以上/);
   assert.equal(body.includes('潞州'), false);
   assert.equal(body.includes('http'), false);
   assert.equal(body.includes('t.me'), false);
@@ -245,12 +256,94 @@ test('a hand-built 12.2% card is not visible and an 80% card is', () => {
     destinationCity: '巴黎',
     dateLabel: '2026年12月16日至26日',
     positioningSummary: '定位：香港 → 潞州 · HK$1,340',
+    airline: '',
+    outboundSummary: null,
+    returnSummary: null,
+    longhaulPrice: 4913,
+    positioningPrice: 1340,
+    itaUrl: null,
+    googleFlightsUrl: null,
     packagePrice: 6253,
     directPrice: 7125,
     savingPct: 12.2,
     savingHkd: 872,
   };
-  const extreme: OpenJawCard = { ...mild, id: 'extreme', savingPct: 80, packagePrice: 1425 };
+  const extreme: OpenJawCard = { ...mild, id: 'extreme', savingPct: 80, packagePrice: 1425, savingHkd: 5700 };
   const visible = visibleOpenJawCards([mild, extreme]);
   assert.deepEqual(visible.map((card) => card.id), ['extreme']);
+});
+
+/** A v2 scanner row: both positioning legs, real long-haul dates, like-for-like ITA baseline. */
+function v2Row(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'rt-CJU-LON-2027-01-06',
+    shape: 'round-trip',
+    origin: 'CJU',
+    destination: 'LON',
+    window_depart: '2027-01-06',
+    window_return: '2027-01-13',
+    depart_date: '2027-01-06',
+    return_date: '2027-01-13',
+    ita: {
+      price: 4500,
+      airline: 'MU',
+      legs: [
+        { origin: 'CJU', destination: 'LHR', departure: '2027-01-06 18:00', arrival: '2027-01-07 06:00' },
+        { origin: 'LHR', destination: 'CJU', departure: '2027-01-13 12:00', arrival: '2027-01-14 12:50' },
+      ],
+    },
+    positioning: [
+      { direction: 'out', from: 'HKG', to: 'CJU', date: '2027-01-05', price: 1000, airline: 'UO' },
+      { direction: 'back', from: 'CJU', to: 'HKG', date: '2027-01-15', price: 1200, airline: '7C' },
+    ],
+    package_complete: true,
+    package_total: 6700,
+    hkg_direct_baseline: { price: 10000, source: 'ita', like_for_like: true },
+    ...overrides,
+  };
+}
+
+test('v2 row: both positioning legs count, airline and both legs are shown', () => {
+  const view = selectExtremeOpenJawDeals(report([v2Row()]));
+  assert.equal(view.deals.length, 1);
+  const card = view.deals[0];
+  assert.equal(card.title, '濟州 → 倫敦');
+  assert.equal(card.packagePrice, 6700);
+  assert.equal(card.longhaulPrice, 4500);
+  assert.equal(card.positioningPrice, 2200);
+  assert.equal(card.savingHkd, 3300);
+  assert.equal(card.airline, '中國東方航空');
+  assert.equal(card.dateLabel, '2027年1月6日至13日');
+  assert.equal(card.outboundSummary, '香港 → 濟州 · 香港快運 · 1月5日 · HK$1,000');
+  assert.equal(card.returnSummary, '濟州 → 香港 · 濟州航空 · 1月15日 · HK$1,200');
+  assert.ok(card.itaUrl?.startsWith('https://matrix.itasoftware.com/flights?search='));
+  assert.ok(card.googleFlightsUrl?.includes('Flights%20from%20CJU%20to%20LON'));
+  assertNoIata(card);
+});
+
+test('v2 row without the return positioning leg is never a card', () => {
+  const view = selectExtremeOpenJawDeals(report([
+    v2Row({ package_complete: false, positioning: [], package_total: null }),
+  ]));
+  assert.equal(view.deals.length, 0);
+});
+
+test('v2 row: the back leg is not mistaken for the origin city', () => {
+  const view = selectExtremeOpenJawDeals(report([v2Row({ origin: 'TYO', positioning: [
+    { direction: 'out', from: 'HKG', to: 'NRT', date: '2027-01-05', price: 1000 },
+    { direction: 'back', from: 'HND', to: 'HKG', date: '2027-01-15', price: 1200 },
+  ] })]));
+  assert.equal(view.deals[0].originCity, '東京');
+  assert.equal(view.deals[0].returnSummary, '東京 → 香港 · 1月15日 · HK$1,200');
+});
+
+test('ITA Matrix URL decodes to the right round trip', () => {
+  const url = itaMatrixUrl('CJU', 'LON', '2027-01-06', '2027-01-13');
+  const b64 = decodeURIComponent(url.split('search=')[1]);
+  const search = JSON.parse(Buffer.from(b64, 'base64').toString('utf-8'));
+  assert.equal(search.type, 'round-trip');
+  assert.deepEqual(search.slices[0].origin, ['CJU']);
+  assert.deepEqual(search.slices[0].dest, ['LON']);
+  assert.equal(search.slices[0].dates.departureDate, '2027-01-06');
+  assert.equal(search.slices[0].dates.returnDate, '2027-01-13');
 });

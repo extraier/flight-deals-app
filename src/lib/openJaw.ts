@@ -1,15 +1,22 @@
 /**
- * Extreme open-jaw (開口機票) fares from the ITA Matrix daily report.
+ * 開口機票 / ex-station fares from the ITA Matrix daily report.
  *
- * A card is shown when the package (ITA fare + positioning flight) is
- * at least 60% below the Hong Kong direct baseline. The scanner's own
- * flag (about 10% / HK$500) is ignored.
+ * A card is shown when the full package (HKG -> origin positioning +
+ * ITA long-haul fare + origin -> HKG positioning) is at least
+ * EXTREME_SAVING_PCT and at least MIN_SAVING_HKD below the Hong Kong
+ * round trip for the same city and window. The scanner's own flag is
+ * ignored; prices decide.
  *
- * User-facing city strings are bare Chinese names. IATA codes are never
- * returned on a card.
+ * Since report schema v2 (6 Dec 2026) rows carry both positioning legs
+ * and `package_complete`. A row with package_complete === false (one
+ * positioning leg missing) never becomes a card.
+ *
+ * User-facing strings are bare Chinese names. IATA codes are never shown
+ * as text; they only appear inside the ITA Matrix / Google Flights URLs.
  */
 
-export const EXTREME_SAVING_PCT = 60;
+export const EXTREME_SAVING_PCT = 25;
+export const MIN_SAVING_HKD = 1500;
 
 export interface OpenJawCard {
   id: string;
@@ -18,9 +25,21 @@ export interface OpenJawCard {
   destinationCity: string;
   dateLabel: string;
   positioningSummary: string | null;
+  /** Long-haul airline(s), Chinese names, e.g. 中國東方航空. */
+  airline: string;
+  /** 去程定位, e.g. 香港 → 濟州 · 香港快運 · 1月5日 · HK$1,023 */
+  outboundSummary: string | null;
+  /** 回程定位, e.g. 濟州 → 香港 · 1月14日 · HK$1,100 */
+  returnSummary: string | null;
+  longhaulPrice: number | null;
+  positioningPrice: number | null;
+  /** Pre-filled ITA Matrix search for the long-haul fare (codes live only in the URL). */
+  itaUrl: string | null;
+  /** Pre-filled Google Flights search for the long-haul fare. */
+  googleFlightsUrl: string | null;
   packagePrice: number;
   directPrice: number;
-  /** Unrounded. A card is visible when this is at least 60. */
+  /** Unrounded. Visible when >= EXTREME_SAVING_PCT and savingHkd >= MIN_SAVING_HKD. */
   savingPct: number;
   savingHkd: number;
 }
@@ -43,6 +62,9 @@ const MONTHS: Record<string, number> = {
 /** Airport / city code → bare Traditional Chinese name. Codes never reach the UI. */
 const CITY_BY_CODE: Record<string, string> = {
   HKG: '香港', SZX: '深圳',
+  LON: '倫敦', PAR: '巴黎', ROM: '羅馬', MIL: '米蘭', NYC: '紐約', TYO: '東京',
+  OSA: '大阪', SEL: '首爾', JKT: '雅加達', SHA: '上海', BJS: '北京', EWR: '紐約',
+  LGA: '紐約', GMP: '首爾', ITM: '大阪', TSA: '台北', DMK: '曼谷', CHI: '芝加哥',
   AKL: '奧克蘭', AMS: '阿姆斯特丹', ATH: '雅典', BCN: '巴塞羅那', BER: '柏林',
   BKI: '亞庇', BKK: '曼谷', BGY: '貝加莫', BOM: '孟買', BRU: '布魯塞爾',
   BUD: '布達佩斯', CAI: '開羅', CAN: '廣州', CDG: '巴黎', CGK: '雅加達',
@@ -143,10 +165,25 @@ const AIRLINE_ZH: Record<string, string> = {
   'air france': '法國航空', klm: '荷蘭皇家航空',
   qantas: '澳洲航空', united: '聯合航空', 'air canada': '加拿大航空',
   american: '美國航空', delta: '達美航空',
+  ZH: '深圳航空', MF: '廈門航空', '3U': '四川航空', VN: '越南航空', GA: '印尼鷹航',
+  AI: '印度航空', UL: '斯里蘭卡航空', WY: '阿曼航空', SV: '沙特阿拉伯航空',
+  MS: '埃及航空', ET: '埃塞俄比亞航空', IB: '西班牙國家航空', AZ: '意大利航空',
+  VS: '維珍航空', LO: '波蘭航空', OS: '奧地利航空', SU: '俄羅斯航空', HO: '吉祥航空',
+'7C': '濟州航空', LJ: '真航空', TW: '德威航空', IT: '台灣虎航',
+  JX: '星宇航空', FD: '泰國亞洲航空', XJ: '泰國亞洲航空', SL: '泰國獅子航空',
+  OD: '馬印航空', VZ: '泰越捷航空', QH: '越竹航空', AT: '摩洛哥皇家航空',
+  KQ: '肯尼亞航空', GF: '海灣航空', WB: '盧旺達航空', FJ: '斐濟航空', NZ: '新西蘭航空',
+  VA: '維珍澳洲航空', JQ: '捷星航空', PG: '曼谷航空', '9C': '春秋航空',
+  KC: '阿斯塔納航空', HY: '烏茲別克航空', J2: '阿塞拜疆航空', PS: '烏克蘭國際航空',
 };
 
 export function isExtremeOpenJawSaving(pct: number): boolean {
   return Number.isFinite(pct) && pct >= EXTREME_SAVING_PCT;
+}
+
+/** Both rules: at least EXTREME_SAVING_PCT and at least MIN_SAVING_HKD cheaper. */
+export function isExtremeOpenJawDeal(pct: number, savingHkd: number): boolean {
+  return isExtremeOpenJawSaving(pct) && Number.isFinite(savingHkd) && savingHkd >= MIN_SAVING_HKD;
 }
 
 export function formatSavingPct(pct: number): string {
@@ -154,9 +191,9 @@ export function formatSavingPct(pct: number): string {
   return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
 }
 
-/** Cards the page is allowed to render. Anything under 60% is dropped. */
+/** Cards the page is allowed to render. Anything under the two rules is dropped. */
 export function visibleOpenJawCards(deals: readonly OpenJawCard[]): OpenJawCard[] {
-  return deals.filter((d) => isExtremeOpenJawSaving(d.savingPct));
+  return deals.filter((d) => isExtremeOpenJawDeal(d.savingPct, d.savingHkd));
 }
 
 export function hasIataLeak(text: string): boolean {
@@ -171,7 +208,7 @@ export function selectExtremeOpenJawDeals(report: unknown): OpenJawReportView {
 
   for (const row of rows) {
     const card = cardFromRow(row);
-    if (card && isExtremeOpenJawSaving(card.savingPct)) deals.push(card);
+    if (card && isExtremeOpenJawDeal(card.savingPct, card.savingHkd)) deals.push(card);
   }
 
   deals.sort((a, b) => b.savingPct - a.savingPct || a.packagePrice - b.packagePrice);
@@ -192,7 +229,7 @@ export function selectExtremeOpenJawDeals(report: unknown): OpenJawReportView {
 }
 
 /**
- * Text for a later Telegram sender. Empty when nothing is at least 60% off.
+ * Text for the Telegram sender. Empty when nothing passes both rules.
  * This does not send, and it does not include a booking link.
  */
 export function formatOpenJawAlertBody(view: OpenJawReportView): string {
@@ -200,7 +237,7 @@ export function formatOpenJawAlertBody(view: OpenJawReportView): string {
   if (deals.length === 0) return '';
   const lines = [
     '開口機票',
-    `比香港直飛平 ${EXTREME_SAVING_PCT}% 或以上`,
+    `連來回定位機票，比香港出發平 ${EXTREME_SAVING_PCT}% 及 HK$${MIN_SAVING_HKD.toLocaleString('en-HK')} 或以上`,
   ];
   const reportDate = formatReportDate(view.date);
   if (reportDate) lines.push(reportDate);
@@ -211,10 +248,13 @@ export function formatOpenJawAlertBody(view: OpenJawReportView): string {
     lines.push(
       `組合 HK$${Math.round(card.packagePrice).toLocaleString('en-HK')} · 平常直飛 HK$${Math.round(card.directPrice).toLocaleString('en-HK')} · 平 ${formatSavingPct(card.savingPct)}%`,
     );
-    if (card.positioningSummary) lines.push(card.positioningSummary);
+    if (card.airline) lines.push(`長途：${card.airline}`);
+    if (card.outboundSummary) lines.push(`去程定位：${card.outboundSummary}`);
+    if (card.returnSummary) lines.push(`回程定位：${card.returnSummary}`);
+    if (!card.outboundSummary && !card.returnSummary && card.positioningSummary) lines.push(card.positioningSummary);
     lines.push('');
   }
-  lines.push('未能在此訂位 · 開口機票只供參考');
+  lines.push('要分開買三張機票 · 只供參考，訂票前請再查價');
   return `${lines.join('\n').replace(/\n{3,}/g, '\n\n').trim()}\n`;
 }
 
@@ -227,6 +267,8 @@ function formatReportDate(date: string | null): string {
 function cardFromRow(row: unknown): OpenJawCard | null {
   const rec = asRecord(row);
   if (!rec) return null;
+  // v2 reports say explicitly when a positioning leg is missing.
+  if (rec.package_complete === false) return null;
 
   const legs = collectPositioning(rec);
   const ita = itaPrice(rec);
@@ -240,11 +282,13 @@ function cardFromRow(row: unknown): OpenJawCard | null {
   if (packagePrice == null || directPrice == null || directPrice <= 0) return null;
 
   const savingPct = ((directPrice - packagePrice) / directPrice) * 100;
-  if (!isExtremeOpenJawSaving(savingPct)) return null;
+  if (!isExtremeOpenJawDeal(savingPct, directPrice - packagePrice)) return null;
 
   const itaRec = asRecord(rec.ita);
-  const fromCity = pickCity(legs.map((leg) => leg.from));
-  const toCity = pickCity(legs.map((leg) => leg.to));
+  const outLegs = legs.filter((leg) => leg.direction !== 'back');
+  const backLeg = legs.find((leg) => leg.direction === 'back') || null;
+  const fromCity = pickCity(outLegs.map((leg) => leg.from));
+  const toCity = pickCity(outLegs.map((leg) => leg.to));
   // The matrix fare starts where the positioning flight lands (HKG/SZX → that
   // city). A row-level "origin" of 香港/深圳 is the home airport, not the fare.
   const namedOrigin = pickCity([
@@ -283,15 +327,29 @@ function cardFromRow(row: unknown): OpenJawCard | null {
   const { depart, ret } = pickDates(rec, itaRec, legs);
   const dateLabel = scrub(formatRange(depart, ret));
 
-  const airline = airlineName(legs.map((leg) => leg.airline));
-  const posDate = formatShortDate(firstNormalized(legs.map((leg) => leg.date)));
+  const posAirline = airlineName(outLegs.map((leg) => leg.airline));
+  const posDate = formatShortDate(firstNormalized(outLegs.map((leg) => leg.date)));
   const positioningSummary = scrub(buildPositioningSummary({
     fromCity,
     toCity: toCity || (originCity !== '未知城市' ? originCity : ''),
-    airline,
+    airline: posAirline,
     dateLabel: posDate,
     price: posSum,
   }));
+  const outLeg = outLegs[0] || null;
+  const outboundSummary = backLeg && outLeg ? scrub(legLine(outLeg, fromCity || '香港', originCity)) : null;
+  const returnSummary = backLeg
+    ? scrub(legLine(backLeg, originCity, pickCity([backLeg.to]) || '香港'))
+    : null;
+
+  const airline = scrub(airlineName([itaRec?.airline]));
+  const longhaulPrice = ita;
+  const originCode = codeOf(rec.origin) || codeOf(itaRec?.origin);
+  const destCode = codeOf(rec.destination) || codeOf(itaRec?.destination);
+  const itaUrl = originCode && destCode && depart && ret ? itaMatrixUrl(originCode, destCode, depart, ret) : null;
+  const googleFlightsUrl = originCode && destCode && depart && ret
+    ? googleFlightsSearchUrl(originCode, destCode, depart, ret)
+    : null;
 
   const title = scrub(`${originCity} → ${destinationCity}`);
   const savingHkd = Math.round(directPrice - packagePrice);
@@ -303,6 +361,13 @@ function cardFromRow(row: unknown): OpenJawCard | null {
     destinationCity,
     dateLabel,
     positioningSummary,
+    airline,
+    outboundSummary,
+    returnSummary,
+    longhaulPrice,
+    positioningPrice: posSum,
+    itaUrl,
+    googleFlightsUrl,
     packagePrice,
     directPrice,
     savingPct,
@@ -334,22 +399,79 @@ function buildPositioningSummary(parts: {
   return `定位：${bits.join(' · ')}`;
 }
 
-function collectPositioning(row: Record<string, unknown>): Array<{
+interface PositioningLeg {
   price: number | null;
   from: unknown;
   to: unknown;
   airline: unknown;
   date: unknown;
-}> {
+  direction: string;
+}
+
+function legLine(leg: PositioningLeg, fromCity: string, toCity: string): string {
+  const bits = [
+    fromCity && toCity ? `${fromCity} → ${toCity}` : '',
+    airlineName([leg.airline]),
+    formatShortDate(normalizeDate(leg.date)),
+    leg.price != null ? `HK$${Math.round(leg.price).toLocaleString('en-HK')}` : '',
+  ].filter(Boolean);
+  return bits.join(' · ');
+}
+
+function codeOf(value: unknown): string {
+  if (typeof value === 'string' && /^[A-Za-z]{3}$/.test(value.trim())) return value.trim().toUpperCase();
+  const rec = asRecord(value);
+  if (rec) {
+    for (const key of ['code', 'iata', 'iata_code']) {
+      const v = rec[key];
+      if (typeof v === 'string' && /^[A-Za-z]{3}$/.test(v.trim())) return v.trim().toUpperCase();
+    }
+  }
+  return '';
+}
+
+/** Pre-filled ITA Matrix round-trip search (checked by hand on 6 Dec 2026: the search runs). */
+export function itaMatrixUrl(origin: string, dest: string, depart: string, ret: string): string {
+  const search = {
+    type: 'round-trip',
+    slices: [{
+      origin: [origin],
+      dest: [dest],
+      dates: {
+        searchDateType: 'specific',
+        departureDate: depart,
+        departureDateType: 'depart',
+        departureDateModifier: '0',
+        departureDatePreferredTimes: [],
+        returnDate: ret,
+        returnDateType: 'depart',
+        returnDateModifier: '0',
+        returnDatePreferredTimes: [],
+      },
+    }],
+    options: {
+      cabin: 'COACH',
+      stops: '-1',
+      extraStops: '1',
+      allowAirportChanges: 'true',
+      showOnlyAvailable: 'true',
+    },
+    pax: { adults: '1' },
+  };
+  // ASCII-only JSON, so btoa is safe (browser and Node 16+).
+  const b64 = btoa(JSON.stringify(search));
+  return `https://matrix.itasoftware.com/flights?search=${encodeURIComponent(b64)}`;
+}
+
+export function googleFlightsSearchUrl(origin: string, dest: string, depart: string, ret: string): string {
+  const q = `Flights from ${origin} to ${dest} on ${depart} through ${ret}`;
+  return `https://www.google.com/travel/flights?hl=zh-HK&curr=HKD&q=${encodeURIComponent(q)}`;
+}
+
+function collectPositioning(row: Record<string, unknown>): PositioningLeg[] {
   const raw = row.positioning ?? row.positioning_flight;
   const items = Array.isArray(raw) ? raw : raw == null ? [] : [raw];
-  const legs: Array<{
-    price: number | null;
-    from: unknown;
-    to: unknown;
-    airline: unknown;
-    date: unknown;
-  }> = [];
+  const legs: PositioningLeg[] = [];
   for (const item of items) {
     const rec = asRecord(item);
     if (!rec) continue;
@@ -361,6 +483,7 @@ function collectPositioning(row: Record<string, unknown>): Array<{
       to: src.to ?? src.destination ?? src.arrival ?? src.to_city ?? src.dest,
       airline: src.airline ?? src.carrier ?? src.airlines,
       date: src.date ?? src.depart_date ?? src.departure_date ?? src.outbound_date,
+      direction: typeof src.direction === 'string' ? src.direction : 'out',
     });
   }
   return legs;
@@ -455,6 +578,7 @@ function oneAirline(value: unknown): string {
   const text = value.trim();
   if (!text) return '';
   if (CJK.test(text)) return text.replace(/[（(]\s*[A-Za-z0-9]{2,3}\s*[)）]/g, '').trim();
+  if (/^[A-Z0-9]{2}(\/[A-Z0-9]{2})+$/.test(text)) return oneAirline(text.split('/'));
   return AIRLINE_ZH[text] || AIRLINE_ZH[text.toUpperCase()] || AIRLINE_ZH[text.toLowerCase()] || '';
 }
 

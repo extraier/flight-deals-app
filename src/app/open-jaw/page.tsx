@@ -2,10 +2,12 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, Clock } from 'lucide-react';
+import { ArrowLeft, Clock, ExternalLink } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import {
+  EXTREME_SAVING_PCT,
+  MIN_SAVING_HKD,
   formatSavingPct,
   visibleOpenJawCards,
   type OpenJawCard,
@@ -87,7 +89,7 @@ export default function OpenJawPage() {
         <div className="mb-6 text-center">
           <h1 className="text-3xl font-bold tracking-tight text-foreground">🎫 開口機票</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            先飛到另一個城市再開票 · 只顯示比香港直飛平常價平六成或以上的組合
+            先飛去另一個城市，再由嗰度買長途來回機票 · 連來回定位機票計，只顯示比香港出發平 {EXTREME_SAVING_PCT}% 及 {hkd(MIN_SAVING_HKD)} 或以上嘅組合
           </p>
           {updated && (
             <p className="mt-1 text-xs text-muted-foreground/80 inline-flex items-center gap-1">
@@ -116,9 +118,9 @@ export default function OpenJawPage() {
           <Card className="border-dashed">
             <CardContent className="py-16 text-center">
               <div className="text-4xl mb-3" aria-hidden>🎫</div>
-              <p className="text-lg font-medium text-foreground">暫時未有極端開口機票</p>
+              <p className="text-lg font-medium text-foreground">暫時未有夠平嘅開口機票</p>
               <p className="text-sm text-muted-foreground mt-2 max-w-md mx-auto">
-                而家沒有比平常香港直飛平六成或以上的開口組合。平到咁先會顯示喺度，一般價差唔會出現。
+                每日會輪流搜尋唔同出發城市同目的地。連來回定位機票計，要比香港出發平 {EXTREME_SAVING_PCT}% 及 {hkd(MIN_SAVING_HKD)} 或以上先會顯示喺度。
               </p>
             </CardContent>
           </Card>
@@ -135,36 +137,75 @@ export default function OpenJawPage() {
                           <div className="min-w-0">
                             <h2 className="text-lg font-bold text-foreground">{card.title}</h2>
                             {card.dateLabel && (
-                              <p className="text-sm text-foreground mt-1">{card.dateLabel}</p>
+                              <p className="text-sm text-foreground mt-1">
+                                {card.dateLabel}
+                                {card.airline && (
+                                  <span className="text-muted-foreground"> · {card.airline}</span>
+                                )}
+                              </p>
                             )}
-                            {card.positioningSummary && (
+                            {card.outboundSummary || card.returnSummary ? (
+                              <ul className="mt-2 space-y-0.5 text-xs text-muted-foreground">
+                                {card.outboundSummary && <li>去程定位：{card.outboundSummary}</li>}
+                                {card.longhaulPrice != null && (
+                                  <li>長途來回：{hkd(card.longhaulPrice)}</li>
+                                )}
+                                {card.returnSummary && <li>回程定位：{card.returnSummary}</li>}
+                              </ul>
+                            ) : card.positioningSummary ? (
                               <p className="text-xs text-muted-foreground mt-1">
                                 {card.positioningSummary}
                               </p>
-                            )}
+                            ) : null}
                           </div>
                           <div className="text-right shrink-0">
                             <div className="flex items-baseline gap-2 justify-end flex-wrap">
                               <span className="text-xs text-muted-foreground line-through">
                                 {hkd(card.directPrice)}
                               </span>
-                              <span className="text-xs text-muted-foreground">平常直飛</span>
+                              <span className="text-xs text-muted-foreground">香港出發</span>
                               <span className="text-2xl font-bold text-emerald-600">
                                 {hkd(card.packagePrice)}
                               </span>
                             </div>
                             <div className="mt-1 flex justify-end">
                               <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold">
-                                比直飛平 {formatSavingPct(card.savingPct)}%
+                                平 {formatSavingPct(card.savingPct)}%
                               </Badge>
                             </div>
                             <p className="text-[10px] text-muted-foreground mt-1">
-                              慳 {hkd(card.savingHkd)}
+                              三張機票合共 · 慳 {hkd(card.savingHkd)}
                             </p>
                           </div>
                         </div>
+                        {(card.itaUrl || card.googleFlightsUrl) && (
+                          <div className="mt-3 flex flex-wrap gap-2">
+                            {card.itaUrl && (
+                              <a
+                                href={card.itaUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted transition-colors"
+                              >
+                                喺 ITA Matrix 查長途價
+                                <ExternalLink className="h-3 w-3" aria-hidden />
+                              </a>
+                            )}
+                            {card.googleFlightsUrl && (
+                              <a
+                                href={card.googleFlightsUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted transition-colors"
+                              >
+                                喺 Google Flights 查價
+                                <ExternalLink className="h-3 w-3" aria-hidden />
+                              </a>
+                            )}
+                          </div>
+                        )}
                         <p className="mt-2 pt-2 border-t border-border/50 text-[11px] text-muted-foreground">
-                          未能在此訂位 · 開口機票只供參考
+                          要分開買三張機票（去程定位、長途來回、回程定位），航班延誤唔會互相保障，請預留轉機時間。價錢係搜尋當日價格，訂票前請再查。
                         </p>
                       </div>
                     </div>
