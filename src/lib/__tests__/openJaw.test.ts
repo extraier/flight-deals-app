@@ -1,4 +1,4 @@
-// 開口機票 thresholds (v2, 6 Dec 2026): >= 25% AND >= HK$1,500 cheaper, both positioning legs counted.
+// 開口機票 thresholds (v2, 6 Dec 2026): >= 35% AND >= HK$1,500 cheaper, both positioning legs counted.
 //
 // Run with:
 //   node --experimental-strip-types --no-warnings --test src/lib/__tests__/openJaw.test.ts
@@ -66,18 +66,18 @@ function assertNoIata(card: OpenJawCard) {
   }
 }
 
-test('under 25% is hidden and 25% or more is shown', () => {
+test('under 35% is hidden and 35% or more is shown', () => {
   assert.equal(isExtremeOpenJawSaving(12.2), false);
-  assert.equal(isExtremeOpenJawSaving(24.99), false);
-  assert.equal(isExtremeOpenJawSaving(25), true);
+  assert.equal(isExtremeOpenJawSaving(34.99), false);
+  assert.equal(isExtremeOpenJawSaving(35), true);
   assert.equal(isExtremeOpenJawSaving(60), true);
   assert.equal(isExtremeOpenJawSaving(81.25), true);
 });
 
-test('a deal needs both 25% and HK$1,500', () => {
-  assert.equal(isExtremeOpenJawDeal(30, 1499), false);
-  assert.equal(isExtremeOpenJawDeal(24.9, 5000), false);
-  assert.equal(isExtremeOpenJawDeal(25, 1500), true);
+test('a deal needs both 35% and HK$1,500', () => {
+  assert.equal(isExtremeOpenJawDeal(40, 1499), false);
+  assert.equal(isExtremeOpenJawDeal(34.9, 5000), false);
+  assert.equal(isExtremeOpenJawDeal(35, 1500), true);
 });
 
 test('the 潞州–巴黎 12.2% sample does not become a card', () => {
@@ -124,22 +124,22 @@ test('a scanner flag cannot promote a 12.2% fare or hide an 80% fare', () => {
   assert.equal((card.positioningSummary || '').includes('CX'), false);
 });
 
-test('24% is excluded and both 25% and 70% are included', () => {
+test('34% is excluded and both 35% and 70% are included', () => {
   const at59 = luzhouParisSample({
     origin: { name: '里斯本' },
     destination: { name: '巴黎' },
-    ita: { price: 6600, origin: 'LIS', destination: 'CDG' },
+    ita: { price: 5600, origin: 'LIS', destination: 'CDG' },
     positioning: { from: 'HKG', to: 'LIS', price: 1000 },
-    package_total: 7600,
+    package_total: 6600,
     hkg_direct_baseline: { price: 10000 },
-    flag: { saving_pct: 24, flagged: true },
+    flag: { saving_pct: 34, flagged: true },
   });
   const at60 = luzhouParisSample({
     origin: { name: '馬德里' },
     destination: { name: '羅馬' },
-    ita: { price: 6500, origin: 'MAD', destination: 'FCO' },
+    ita: { price: 5500, origin: 'MAD', destination: 'FCO' },
     positioning: { from: 'HKG', to: 'MAD', price: 1000 },
-    package_total: 7500,
+    package_total: 6500,
     hkg_direct_baseline: { price: 10000 },
     flag: { saving_pct: 10, flagged: false },
   });
@@ -155,7 +155,7 @@ test('24% is excluded and both 25% and 70% are included', () => {
   const view = selectExtremeOpenJawDeals(report([at59, at60, at70]));
   assert.deepEqual(view.deals.map((card) => card.originCity), ['巴塞羅那', '馬德里']);
   assert.equal(view.deals[0].savingPct, 70);
-  assert.equal(view.deals[1].savingPct, 25);
+  assert.equal(view.deals[1].savingPct, 35);
   assert.equal(view.deals.some((card) => card.originCity === '里斯本'), false);
 });
 
@@ -241,7 +241,7 @@ test('alert text lists passing deals and does not send or link a booking', () =>
   const body = formatOpenJawAlertBody(view);
   assert.match(body, /馬德里 → 羅馬/);
   assert.match(body, /平 60%/);
-  assert.match(body, /比香港出發平 25% 及 HK\$1,500 或以上/);
+  assert.match(body, /比香港出發平 35% 及 HK\$1,500 或以上/);
   assert.equal(body.includes('潞州'), false);
   assert.equal(body.includes('http'), false);
   assert.equal(body.includes('t.me'), false);
@@ -298,7 +298,7 @@ function v2Row(overrides: Record<string, unknown> = {}) {
     ],
     package_complete: true,
     package_total: 6700,
-    hkg_direct_baseline: { price: 10000, source: 'ita', like_for_like: true },
+    hkg_direct_baseline: { price: 12000, source: 'ita', like_for_like: true },
     ...overrides,
   };
 }
@@ -311,7 +311,7 @@ test('v2 row: both positioning legs count, airline and both legs are shown', () 
   assert.equal(card.packagePrice, 6700);
   assert.equal(card.longhaulPrice, 4500);
   assert.equal(card.positioningPrice, 2200);
-  assert.equal(card.savingHkd, 3300);
+  assert.equal(card.savingHkd, 5300);
   assert.equal(card.airline, '中國東方航空');
   assert.equal(card.dateLabel, '2027年1月6日至13日');
   assert.equal(card.outboundSummary, '香港 → 濟州 · 香港快運 · 1月5日 · HK$1,000');

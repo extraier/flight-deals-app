@@ -1,6 +1,6 @@
 /**
  * Print a message body for 開口機票 rows that pass the page rules
- * (src/lib/openJaw.ts: >= 25% and >= HK$1,500 below the Hong Kong round trip).
+ * (src/lib/openJaw.ts: >= 35% and >= HK$1,500 below the Hong Kong round trip).
  *
  * This does not send Telegram, does not read a bot token, and does not
  * touch the hourly deals alert. A later NAS/Mac job can run it after

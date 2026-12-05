@@ -15,7 +15,7 @@
  * as text; they only appear inside the ITA Matrix / Google Flights URLs.
  */
 
-export const EXTREME_SAVING_PCT = 25;
+export const EXTREME_SAVING_PCT = 35;
 export const MIN_SAVING_HKD = 1500;
 
 export interface OpenJawCard {
