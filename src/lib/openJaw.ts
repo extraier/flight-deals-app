@@ -18,6 +18,9 @@
 export const EXTREME_SAVING_PCT = 35;
 export const MIN_SAVING_HKD = 1500;
 
+/** Hover text on the home-page link. Matches the 35% and HK$1,500 rule. */
+export const OPEN_JAW_HOME_TITLE = '比香港來回平三成半及 HK$1,500 或以上先顯示';
+
 export interface OpenJawCard {
   id: string;
   title: string;

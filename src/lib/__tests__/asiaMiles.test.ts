@@ -16,8 +16,11 @@ const {
   centsPerMile,
   checkedLine,
   formatCheckedAt,
+  formatDepartureLabel,
   formatValuePerMile,
+  milesRouteTeaser,
   parseAsiaMilesFile,
+  routeAnchorId,
   seatsAeroSearchUrl,
 } = await import('../asiaMiles.ts');
 
@@ -147,6 +150,8 @@ test('Tokyo is one row and economy value uses the return Standard miles', () => 
   assert.equal(tokyo.cabins[1].roundTrip.milesLabel, '66,000');
   assert.equal(tokyo.surchargeNote, TAX_SURCHARGE_NOTE);
   assert.equal(tokyo.cashPriceLabel, 'HK$1,875');
+  assert.equal(tokyo.cashDateLabel, '12月20日出發');
+  assert.equal(tokyo.anchorId, 'tokyo');
   assert.equal(tokyo.valueLabel, '每里約值 7.2 仙');
   assert.equal(rows.some((row) => row.label.includes('Choice') || row.cabins.some((cabin) => cabin.label.includes('Choice'))), false);
   const labels = rows.map((row) => row.label).join(' ');
@@ -272,19 +277,62 @@ test('outbound links are prefilled and the affiliate id stays off while empty', 
   }), CATHAY_REDEEM_PAGE);
 });
 
-test('the page uses the shared copy and does not link itself from other routes', () => {
+test('departure dates read as 12月8日出發 and anchors stay stable', () => {
+  assert.equal(formatDepartureLabel(12, 8), '12月8日出發');
+  assert.equal(formatDepartureLabel(1, 5), '1月5日出發');
+  assert.equal(routeAnchorId('東京'), 'tokyo');
+  assert.equal(routeAnchorId('洛杉磯'), 'los-angeles');
+  assert.equal(routeAnchorId('峇里島'), 'bali');
+  assert.equal(routeAnchorId('悉尼'), 'sydney');
+  assert.equal(routeAnchorId('倫敦'), 'london');
+  const rows = buildMilesRows(file(), [], new Date('2026-12-06T04:00:00Z'));
+  assert.equal(rows.find((row) => row.label === '洛杉磯')?.anchorId, 'los-angeles');
+  assert.equal(rows.find((row) => row.label === '東京')?.anchorId, 'tokyo');
+  assert.equal(rows.some((row) => row.label.includes('洛李磯')), false);
+});
+
+test('route teasers only cover chart airports and share the Tokyo anchor', () => {
+  const now = new Date('2026-12-06T04:00:00Z');
+  const deals = [{
+    destination: { code: 'NRT' },
+    cheapestDates: [{ year: 2026, month: 12, day: 20, price: 1875, stay: 7 }],
+  }];
+  const withFare = milesRouteTeaser({
+    departure: 'HKG',
+    airport: 'nrt',
+    file: file(),
+    deals,
+    now,
+  });
+  assert.ok(withFare);
+  assert.equal(withFare.href, '/miles#tokyo');
+  assert.equal(withFare.text, '用里數換？東京來回經濟艙 26,000 里 · 每里約值 7.2 仙 →');
+  const haneda = milesRouteTeaser({ departure: 'HKG', airport: 'HND', file: file(), deals: [], now });
+  assert.equal(haneda?.href, '/miles#tokyo');
+  assert.equal(haneda?.text, '用里數換？東京來回經濟艙 26,000 里 →');
+  assert.equal(haneda?.text.includes('每里約值'), false);
+  assert.equal(milesRouteTeaser({ departure: 'HKG', airport: 'JFK', file: file(), deals: [], now }), null);
+  assert.equal(milesRouteTeaser({ departure: 'SZX', airport: 'NRT', file: file(), deals, now }), null);
+  const lax = milesRouteTeaser({ departure: 'HKG', airport: 'LAX', file: file(), deals: [], now });
+  assert.equal(lax?.text.startsWith('用里數換？洛杉磯來回經濟艙 54,000 里'), true);
+  assert.equal(lax?.text.includes('洛李磯'), false);
+});
+
+test('the home page links to /miles and the other pages do not', () => {
   const page = readFileSync(new URL('../../app/miles/page.tsx', import.meta.url), 'utf8');
   assert.match(page, /MILES_INTRO/);
   assert.match(page, /MILES_DISCLAIMER/);
   assert.match(page, /MILES_ADJUSTMENT_NOTE/);
-  assert.match(page, /CATHAY_LINK_LABEL/);
-  assert.match(page, /SEATS_LINK_LABEL/);
+  assert.match(page, /row.anchorId/);
   assert.equal(page.includes('洛李磯'), false);
   assert.equal(page.includes('localStorage'), false);
   const home = readFileSync(new URL('../../app/page.tsx', import.meta.url), 'utf8');
+  assert.match(home, /href="\/miles"/);
+  assert.match(home, /✈️ 里數換機票/);
+  assert.match(home, /title=\{OPEN_JAW_HOME_TITLE\}/);
+  assert.equal(home.includes('比香港直飛平常價平六成或以上先顯示'), false);
   const deals = readFileSync(new URL('../../app/deals/page.tsx', import.meta.url), 'utf8');
   const openJaw = readFileSync(new URL('../../app/open-jaw/page.tsx', import.meta.url), 'utf8');
-  assert.equal(home.includes('/miles'), false);
   assert.equal(deals.includes('/miles'), false);
   assert.equal(openJaw.includes('/miles'), false);
 });

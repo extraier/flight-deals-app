@@ -6,6 +6,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { fixCityName } from '@/lib/cityNames';
 import { homeSavingsText, leadAirlineLabel, leadFareDateLabel } from '@/lib/homeCards';
+import { OPEN_JAW_HOME_TITLE } from '@/lib/openJaw';
 // Static JSONs are kept as the build-time fallback only — the live data comes
 // from /api/deals which fetches directly from the NAS via Tailscale Funnel.
 // See src/app/api/deals/route.ts.
@@ -394,9 +395,15 @@ export default function Home() {
                 <Link
                   href="/open-jaw"
                   className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-3 sm:px-4 py-2 text-sm font-bold transition-all text-teal-600 dark:text-teal-400 hover:bg-teal-500/10 whitespace-nowrap shadow-sm"
-                  title="比香港直飛平常價平六成或以上先顯示"
+                  title={OPEN_JAW_HOME_TITLE}
                 >
                   🎫 開口機票
+                </Link>
+                <Link
+                  href="/miles"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-border bg-card px-3 sm:px-4 py-2 text-sm font-bold transition-all text-sky-600 dark:text-sky-400 hover:bg-sky-500/10 whitespace-nowrap shadow-sm"
+                >
+                  ✈️ 里數換機票
                 </Link>
               </div>
             </div>

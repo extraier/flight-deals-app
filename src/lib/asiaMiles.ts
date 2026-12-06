@@ -89,6 +89,8 @@ export interface MilesCabinView {
 
 export interface MilesRowView {
   label: string;
+  /** Stable /miles#anchor. Only the first card for a city gets one. */
+  anchorId: string | null;
   cabins: MilesCabinView[];
   surchargeNote: string | null;
   cashPriceLabel: string;
@@ -96,6 +98,39 @@ export interface MilesRowView {
   valueLabel: string;
   cathayUrl: string;
   seatsUrl: string;
+}
+
+export interface MilesTeaser {
+  href: string;
+  text: string;
+}
+
+/** English fragment ids. Visible city names stay Cantonese. */
+export const ROUTE_ANCHORS: Record<string, string> = {
+  東京: 'tokyo',
+  大阪: 'osaka',
+  札幌: 'sapporo',
+  福岡: 'fukuoka',
+  首爾: 'seoul',
+  台北: 'taipei',
+  曼谷: 'bangkok',
+  新加坡: 'singapore',
+  吉隆坡: 'kuala-lumpur',
+  馬尼拉: 'manila',
+  峇里島: 'bali',
+  倫敦: 'london',
+  悉尼: 'sydney',
+  洛杉磯: 'los-angeles',
+  溫哥華: 'vancouver',
+};
+
+export function routeAnchorId(cityZh: string): string | null {
+  return ROUTE_ANCHORS[cityZh] ?? null;
+}
+
+/** Departure date under a cash fare: 「12月8日出發」, with no year. */
+export function formatDepartureLabel(month: number, day: number): string {
+  return `${month}月${day}日出發`;
 }
 
 const CABINS: readonly Cabin[] = ['economy', 'business'];
@@ -254,6 +289,43 @@ export function seatsAeroSearchUrl(destination: string, affiliateId = SEATS_AERO
   return url.toString();
 }
 
+export function awardRouteForAirport(file: AsiaMilesFile, airport: string): MilesRoute | null {
+  const code = airport.trim().toUpperCase();
+  if (!/^[A-Z]{3}$/.test(code)) return null;
+  return file.routes.find((route) =>
+    route.origin === 'HKG'
+    && route.dropped !== true
+    && route.destination_airports.some((item) => item.toUpperCase() === code)
+  ) ?? null;
+}
+
+/**
+ * One line for an HKG route page covered by the award chart.
+ * Value uses the same cash-fare window as /miles. Omit that clause when
+ * there is no fare. Other departures and uncovered airports get nothing.
+ */
+export function milesRouteTeaser(input: {
+  departure: string;
+  airport: string;
+  file: AsiaMilesFile;
+  deals: readonly CashFareDeal[];
+  now: Date;
+}): MilesTeaser | null {
+  if (input.departure.toUpperCase() !== 'HKG') return null;
+  const route = awardRouteForAirport(input.file, input.airport);
+  if (!route) return null;
+  const anchor = routeAnchorId(route.destination_city_zh);
+  if (!anchor) return null;
+  const award = findAward(route.awards, 'economy', 'Standard', 'return');
+  const milesLabel = formatMiles(award?.miles ?? null);
+  const fare = pickCashFare(input.deals, route.destination_airports, hktCalendarDate(input.now));
+  const cents = centsPerMile(fare?.priceHkd ?? null, award);
+  const value = formatValuePerMile(cents);
+  const base = `用里數換？${route.destination_city_zh}來回經濟艙 ${milesLabel} 里`;
+  const text = value === '每里約值 —' ? `${base} →` : `${base} · ${value} →`;
+  return { href: `/miles#${anchor}`, text };
+}
+
 export function buildMilesRows(
   file: AsiaMilesFile,
   deals: readonly CashFareDeal[],
@@ -279,9 +351,9 @@ export function buildMilesRows(
     const signatures = new Set(group.map(awardSignature));
     const split = group.length > 1 && signatures.size > 1;
     const chunks = split ? group.map((route) => [route]) : [group];
-    for (const chunk of chunks) {
-      rows.push(toRow(city, chunk, split, deals, today));
-    }
+    chunks.forEach((chunk, index) => {
+      rows.push(toRow(city, chunk, split, deals, today, index === 0 ? routeAnchorId(city) : null));
+    });
   }
   return rows;
 }
@@ -292,6 +364,7 @@ function toRow(
   split: boolean,
   deals: readonly CashFareDeal[],
   today: CalendarDate,
+  anchorId: string | null,
 ): MilesRowView {
   const awards = chunk[0]?.awards ?? [];
   const airports = chunk.flatMap((route) => route.destination_airports.map((code) => code.toUpperCase()));
@@ -306,10 +379,11 @@ function toRow(
 
   return {
     label: rowLabel(city, chunk, split),
+    anchorId,
     cabins,
     surchargeNote: anyTax ? null : TAX_SURCHARGE_NOTE,
     cashPriceLabel: fare ? formatHkd(fare.priceHkd) : MISSING,
-    cashDateLabel: fare ? `${fare.year}年${fare.month}月${fare.day}日` : null,
+    cashDateLabel: fare ? formatDepartureLabel(fare.month, fare.day) : null,
     valueLabel: formatValuePerMile(centsPerMile(fare?.priceHkd ?? null, findAward(awards, 'economy', 'Standard', 'return'))),
     cathayUrl: cathayAwardSearchUrl({
       destination: linkAirport,

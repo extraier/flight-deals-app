@@ -7,6 +7,9 @@ import { ArrowLeft } from 'lucide-react';
 import type { FlightDeal } from '@/types/flight';
 import { loadHkgStayCalendar } from '@/lib/calendarSource';
 import { fixCityName } from '@/lib/cityNames';
+import awardsJson from '@/data/asia-miles-awards.json';
+import { awardRouteForAirport, milesRouteTeaser, parseAsiaMilesFile } from '@/lib/asiaMiles';
+import { loadHkgDealResults } from '@/lib/hkgCashFares';
 
 interface PageProps {
   params: Promise<{ code: string }>;
@@ -92,6 +95,16 @@ export default async function RoutePage({ params, searchParams }: PageProps) {
   const heatmap = calendar?.heatmap === true ? calendar : null;
   const countryField = (deal?.destination as { country?: unknown } | undefined)?.country;
   const country = typeof countryField === 'string' ? countryField : null;
+  const awardChart = parseAsiaMilesFile(awardsJson);
+  const milesTeaser = departure === 'HKG' && awardRouteForAirport(awardChart, normalizedCode)
+    ? milesRouteTeaser({
+        departure,
+        airport: normalizedCode,
+        file: awardChart,
+        deals: await loadHkgDealResults(),
+        now: new Date(),
+      })
+    : null;
 
   return (
     <div className="min-h-screen bg-background py-12">
@@ -125,6 +138,7 @@ export default async function RoutePage({ params, searchParams }: PageProps) {
             fallbackPrice={typeof deal?.price === 'number' ? deal.price : heatmap?.minPrice ?? null}
             nights={deal?.badge?.duration || 7}
             calendar={heatmap}
+            milesTeaser={milesTeaser}
           />
         ) : (
           <div className="rounded-2xl border border-border bg-card p-8 text-center">

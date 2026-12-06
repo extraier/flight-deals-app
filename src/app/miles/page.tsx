@@ -55,7 +55,7 @@ export default async function MilesPage() {
 
         <div className="space-y-3">
           {rows.map((row, index) => (
-            <article key={`${row.label}-${index}`}>
+            <article id={row.anchorId ?? undefined} key={`${row.label}-${index}`}>
               <Card className="border-border">
                 <CardContent className="p-4">
                   <h2 className="text-xl font-bold text-foreground">{row.label}</h2>

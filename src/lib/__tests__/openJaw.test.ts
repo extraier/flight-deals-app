@@ -15,6 +15,7 @@ import {
   itaMatrixUrl,
   selectExtremeOpenJawDeals,
   visibleOpenJawCards,
+  OPEN_JAW_HOME_TITLE,
   type OpenJawCard,
 } from '../openJaw.ts';
 
@@ -199,6 +200,10 @@ test('bare Chinese names only, including when the report has codes alone', () =>
   assert.equal(JSON.stringify(textOnly).includes('XYZ'), false);
   assert.equal(JSON.stringify(textOnly).includes('HKG'), false);
   assert.equal(JSON.stringify(textOnly).includes('CDG'), false);
+});
+
+test('home-page hover text matches the 35% and HK$1,500 rule', () => {
+  assert.equal(OPEN_JAW_HOME_TITLE, '比香港來回平三成半及 HK$1,500 或以上先顯示');
 });
 
 test('深圳 can be the open-jaw city, not only the home airport', () => {

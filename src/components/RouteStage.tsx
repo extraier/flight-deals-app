@@ -1,6 +1,7 @@
 'use client';
 
 import { useState } from 'react';
+import Link from 'next/link';
 import { RouteCover } from '@/components/RouteCover';
 import { PriceCalendar } from '@/components/PriceCalendar';
 import { cheapestCell, type PriceCalendar as PriceCalendarData } from '@/lib/priceCalendar';
@@ -14,6 +15,7 @@ export function RouteStage({
   fallbackPrice,
   nights,
   calendar,
+  milesTeaser = null,
 }: {
   departure: OriginCode;
   destCode: string;
@@ -22,6 +24,7 @@ export function RouteStage({
   fallbackPrice: number | null;
   nights: number;
   calendar: PriceCalendarData | null;
+  milesTeaser?: { href: string; text: string } | null;
 }) {
   const [selectedDate, setSelectedDate] = useState<string | null>(() =>
     calendar ? cheapestCell(calendar)?.date ?? null : null,
@@ -41,6 +44,16 @@ export function RouteStage({
         price={fare}
         nights={calendar ? calendar.stayNights : nights}
       />
+      {milesTeaser && (
+        <p className="mb-4">
+          <Link
+            href={milesTeaser.href}
+            className="text-sm font-medium text-sky-700 hover:text-sky-500 dark:text-sky-300"
+          >
+            {milesTeaser.text}
+          </Link>
+        </p>
+      )}
       {departure === 'SZX' && (
         <p className="mb-4 rounded-xl border border-dashed border-border bg-card px-4 py-3 text-sm text-muted-foreground">
           深圳出發的日期未夠密，暫不顯示價格日曆。
