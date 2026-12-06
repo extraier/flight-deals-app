@@ -18,6 +18,21 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="zh-Hant" suppressHydrationWarning>
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        {/* next/font subsets for Noto Sans TC omit Chinese, so the CJK face is this stylesheet. */}
+        {/* eslint-disable-next-line @next/next/no-page-custom-font */}
+        <link
+          rel="stylesheet"
+          href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@500;600;700;900&display=swap"
+        />
+        <script
+          async
+          src="https://tp-em.com/NjA0OTIx.js?t=604921"
+          data-cmp-ab="2"
+        />
+      </head>
       <body className={inter.className}>
         <ThemeProvider>
           <ThemeToggle />

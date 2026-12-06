@@ -1,10 +1,15 @@
-import { FlightDealCard } from '@/components/FlightDealCard';
+import { RouteStage } from '@/components/RouteStage';
 import allDatesHkg from '@/data/all_dates.json';
 import allDatesSzx from '@/data/all_dates_szx.json';
 import Link from 'next/link';
 import { headers } from 'next/headers';
-import { ArrowLeft, Plane } from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 import type { FlightDeal } from '@/types/flight';
+import { loadHkgStayCalendar } from '@/lib/calendarSource';
+import { fixCityName } from '@/lib/cityNames';
+import awardsJson from '@/data/asia-miles-awards.json';
+import { awardRouteForAirport, milesRouteTeaser, parseAsiaMilesFile } from '@/lib/asiaMiles';
+import { loadHkgDealResults } from '@/lib/hkgCashFares';
 
 interface PageProps {
   params: Promise<{ code: string }>;
@@ -86,10 +91,24 @@ export default async function RoutePage({ params, searchParams }: PageProps) {
     deals = results.filter(d => typeof d.price === 'number' && !!d.destination?.code);
   }
   const deal = deals.find(d => d.destination.code === normalizedCode);
+  const calendar = departure === 'HKG' ? await loadHkgStayCalendar(normalizedCode) : null;
+  const heatmap = calendar?.heatmap === true ? calendar : null;
+  const countryField = (deal?.destination as { country?: unknown } | undefined)?.country;
+  const country = typeof countryField === 'string' ? countryField : null;
+  const awardChart = parseAsiaMilesFile(awardsJson);
+  const milesTeaser = departure === 'HKG' && awardRouteForAirport(awardChart, normalizedCode)
+    ? milesRouteTeaser({
+        departure,
+        airport: normalizedCode,
+        file: awardChart,
+        deals: await loadHkgDealResults(),
+        now: new Date(),
+      })
+    : null;
 
   return (
     <div className="min-h-screen bg-background py-12">
-      <div className="mx-auto max-w-lg px-4">
+      <div className="mx-auto max-w-5xl px-4">
         {/* Back Link — Hermes 2026-08-14: smart target based on ?from= param */}
         <Link
           href={backHref}
@@ -110,9 +129,17 @@ export default async function RoutePage({ params, searchParams }: PageProps) {
           </span>
         </div>
 
-        {/* Flight Deal Card */}
-        {deal ? (
-          <FlightDealCard deal={deal} departure={departure} />
+        {deal || heatmap ? (
+          <RouteStage
+            departure={departure}
+            destCode={normalizedCode}
+            dealName={deal ? fixCityName(deal.destination.name) : heatmap?.name}
+            country={country}
+            fallbackPrice={typeof deal?.price === 'number' ? deal.price : heatmap?.minPrice ?? null}
+            nights={deal?.badge?.duration || 7}
+            calendar={heatmap}
+            milesTeaser={milesTeaser}
+          />
         ) : (
           <div className="rounded-2xl border border-border bg-card p-8 text-center">
             <p className="text-muted-foreground">
