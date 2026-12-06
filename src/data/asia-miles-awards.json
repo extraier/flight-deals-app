@@ -1,0 +1,833 @@
+{
+  "checked_at": "2026-12-06T23:52:41+08:00",
+  "source_tool": "Cathay official Asia Miles award calculator",
+  "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+  "routes": [
+    {
+      "origin": "HKG",
+      "destination_city_zh": "東京",
+      "destination_airports": [
+        "NRT",
+        "HND"
+      ],
+      "dropped": false,
+      "drop_reason": null,
+      "awards": [
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 13000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 33000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 26000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 66000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        }
+      ]
+    },
+    {
+      "origin": "HKG",
+      "destination_city_zh": "大阪",
+      "destination_airports": [
+        "KIX"
+      ],
+      "dropped": false,
+      "drop_reason": null,
+      "awards": [
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 13000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 33000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 26000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 66000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        }
+      ]
+    },
+    {
+      "origin": "HKG",
+      "destination_city_zh": "札幌",
+      "destination_airports": [
+        "CTS"
+      ],
+      "dropped": false,
+      "drop_reason": null,
+      "awards": [
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 13000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 33000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 26000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 66000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        }
+      ]
+    },
+    {
+      "origin": "HKG",
+      "destination_city_zh": "福岡",
+      "destination_airports": [
+        "FUK"
+      ],
+      "dropped": false,
+      "drop_reason": null,
+      "awards": [
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 13000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 33000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 26000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 66000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        }
+      ]
+    },
+    {
+      "origin": "HKG",
+      "destination_city_zh": "首爾",
+      "destination_airports": [
+        "ICN"
+      ],
+      "dropped": false,
+      "drop_reason": null,
+      "awards": [
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 9000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 27000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 18000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 54000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        }
+      ]
+    },
+    {
+      "origin": "HKG",
+      "destination_city_zh": "台北",
+      "destination_airports": [
+        "TPE"
+      ],
+      "dropped": false,
+      "drop_reason": null,
+      "awards": [
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 7000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 16000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 14000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 32000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        }
+      ]
+    },
+    {
+      "origin": "HKG",
+      "destination_city_zh": "曼谷",
+      "destination_airports": [
+        "BKK"
+      ],
+      "dropped": false,
+      "drop_reason": null,
+      "awards": [
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 9000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 27000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 18000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 54000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        }
+      ]
+    },
+    {
+      "origin": "HKG",
+      "destination_city_zh": "新加坡",
+      "destination_airports": [
+        "SIN"
+      ],
+      "dropped": false,
+      "drop_reason": null,
+      "awards": [
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 9000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 27000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 18000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 54000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        }
+      ]
+    },
+    {
+      "origin": "HKG",
+      "destination_city_zh": "吉隆坡",
+      "destination_airports": [
+        "KUL"
+      ],
+      "dropped": false,
+      "drop_reason": null,
+      "awards": [
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 9000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 27000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 18000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 54000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        }
+      ]
+    },
+    {
+      "origin": "HKG",
+      "destination_city_zh": "馬尼拉",
+      "destination_airports": [
+        "MNL"
+      ],
+      "dropped": false,
+      "drop_reason": null,
+      "awards": [
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 7000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 16000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 14000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 32000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        }
+      ]
+    },
+    {
+      "origin": "HKG",
+      "destination_city_zh": "峇里島",
+      "destination_airports": [
+        "DPS"
+      ],
+      "dropped": false,
+      "drop_reason": null,
+      "awards": [
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 13000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 33000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 26000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 66000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        }
+      ]
+    },
+    {
+      "origin": "HKG",
+      "destination_city_zh": "倫敦",
+      "destination_airports": [
+        "LHR"
+      ],
+      "dropped": false,
+      "drop_reason": null,
+      "awards": [
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 27000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 91000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 54000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 182000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        }
+      ]
+    },
+    {
+      "origin": "HKG",
+      "destination_city_zh": "悉尼",
+      "destination_airports": [
+        "SYD"
+      ],
+      "dropped": false,
+      "drop_reason": null,
+      "awards": [
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 20000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 60000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 40000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 120000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        }
+      ]
+    },
+    {
+      "origin": "HKG",
+      "destination_city_zh": "洛杉磯",
+      "destination_airports": [
+        "LAX"
+      ],
+      "dropped": false,
+      "drop_reason": null,
+      "awards": [
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 27000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 91000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 54000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 182000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        }
+      ]
+    },
+    {
+      "origin": "HKG",
+      "destination_city_zh": "溫哥華",
+      "destination_airports": [
+        "YVR"
+      ],
+      "dropped": false,
+      "drop_reason": null,
+      "awards": [
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 27000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "one_way",
+          "miles": 91000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "economy",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 54000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        },
+        {
+          "cabin": "business",
+          "award_type": "Standard",
+          "direction": "return",
+          "miles": 182000,
+          "taxes_and_surcharges": null,
+          "taxes_currency": "HKD",
+          "taxes_shown": false,
+          "source_url": "https://www.cathaypacific.com/cx/zh_HK/book-a-trip/redeem-flights/redeem-flight-awards.html",
+          "checked_at": "2026-12-06T23:52:41+08:00"
+        }
+      ]
+    }
+  ]
+}
