@@ -41,7 +41,14 @@ def main() -> int:
     t0 = time.monotonic()
     try:
         o, d = resolve_enum(Airport, origin), resolve_enum(Airport, dest)
+        extra = {}
+        try:  # cheapest first, so the check compares like with the calendar price
+            from fli.models.google_flights.base import SortBy
+            extra["sort_by"] = SortBy.CHEAPEST
+        except Exception:
+            pass
         filters = FlightSearchFilters(
+            **extra,
             trip_type=TripType.ROUND_TRIP,
             passenger_info={"adults": 1},
             flight_segments=[
@@ -49,7 +56,11 @@ def main() -> int:
                 FlightSegment(departure_airport=[[d, 0]], arrival_airport=[[o, 0]], travel_date=ret),
             ],
         )
-        results = SearchFlights().search(filters, top_n=1)
+        searcher = SearchFlights()
+        try:
+            results = searcher.search(filters, top_n=1, currency="HKD", country="HK", language="zh-TW")
+        except TypeError:  # older fli without locale kwargs
+            results = searcher.search(filters, top_n=1)
     except Exception as e:
         print(json.dumps({"ok": False, "reason": f"error: {type(e).__name__}"}))
         return 0
@@ -61,6 +72,10 @@ def main() -> int:
     first = results[0]
     outbound = first[0] if isinstance(first, (tuple, list)) else first
     price = getattr(outbound, "price", None)
+    currency = getattr(outbound, "currency", None)
+    if currency and str(currency).upper() != "HKD":
+        print(json.dumps({"ok": False, "reason": f"currency {currency}", "elapsed": elapsed}))
+        return 0
     if not price:
         print(json.dumps({"ok": False, "reason": "no_price", "elapsed": elapsed}))
         return 0

@@ -1823,12 +1823,17 @@ class Rechecker:
             self.log.append(f"{tag}: kept (check failed: {reason})")
             if reason.startswith("import") or reason.startswith("runner"):
                 self.disabled_reason = reason
-            elif reason in ("blocked", "timeout"):
+            elif reason in ("blocked", "timeout") or reason.startswith("error"):
                 self.blocked += 1
                 if self.blocked >= 2:
                     self.disabled_reason = reason
             return True
         new = float(res["price"])
+        if old > 0 and new < old * 0.4:
+            # Far below the scanned price: more likely a wrong currency or a
+            # parse problem than a real fare. Keep the scanned line as is.
+            self.log.append(f"{tag}: kept (re-check HK${new:,.0f} looks wrong)")
+            return True
         if old > 0 and new > old * (1 + self.gone_pct / 100):
             self.log.append(f"{tag}: GONE (now HK${new:,.0f}) — dropped")
             return False

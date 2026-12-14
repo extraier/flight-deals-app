@@ -86,6 +86,12 @@ def test_rechecker_price_up_but_no_longer_below_yesterday():
     assert d["drop_amount"] == 0 and d["price"] == 1040
 
 
+def test_rechecker_ignores_implausibly_low_price():
+    r = sfr.Rechecker(runner=lambda *a: {"ok": True, "price": 136.0}, budget=5)
+    d = {"code": "PVG", "dep_iso": "2027-03-04", "ret_iso": "2027-03-11", "price": 1057, "typical": 2282}
+    assert r.check(d, "HKG") is True and d["price"] == 1057 and "rechecked" not in d
+
+
 def test_rechecker_stops_when_fli_missing():
     n = []
 
