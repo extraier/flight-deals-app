@@ -1778,7 +1778,8 @@ def _run_recheck_subprocess(origin: str, dest: str, dep: str, ret: str) -> dict:
     """Run recheck_price.py (same folder) and return its JSON result."""
     import subprocess
     script = os.path.join(os.path.dirname(os.path.realpath(__file__)), "recheck_price.py")
-    py = os.environ.get("FLI_PYTHON") or sys.executable
+    venv_py = os.path.expanduser("~/.venvs/fli/bin/python")
+    py = os.environ.get("FLI_PYTHON") or (venv_py if os.path.exists(venv_py) else sys.executable)
     try:
         out = subprocess.run([py, script, origin, dest, dep, ret], capture_output=True,
                              text=True, timeout=RECHECK_TIMEOUT_S, check=False)
