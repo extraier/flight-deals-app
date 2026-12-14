@@ -89,6 +89,19 @@ STABLE_DEAL_MIN_PCT = 20.0   # Roger 2026-12-06: was 15; drop weak "10-19% below
 SUMMARY_HOUR = 9
 SECTION_TOP_N = 5            # max lines per section (summary and hourly)
 STALE_SUMMARY_TOP_N = 3      # 📌 already-alerted lines, summary only
+# Roger 2026-12-14: a 📌 "仍然係低價" line must come from a recent scan. The
+# HKG→SYD HK$3,026 line in the 09:00 summary was 13h old and gone when he
+# checked. Lines whose cheapest date was last verified longer ago than this
+# are left out of 📌; every line with a known scan time shows its age.
+STALE_MAX_VERIFIED_AGE_H = float(os.environ.get("FLIGHT_STALE_MAX_AGE_H", "12"))
+# Roger 2026-12-14: re-check the shown HKG/SZX prices live (Google Flights,
+# exact dates) right before the daily summary; a price that has gone up by
+# more than RECHECK_GONE_PCT is dropped. Failed checks keep the line.
+RECHECK_ENABLED = os.environ.get("FLIGHT_RECHECK", "1") not in ("0", "false", "FALSE")
+RECHECK_MAX = int(os.environ.get("FLIGHT_RECHECK_MAX", "12"))
+RECHECK_GONE_PCT = float(os.environ.get("FLIGHT_RECHECK_GONE_PCT", "5"))
+RECHECK_TIMEOUT_S = 60
+HK_TZ = timezone(timedelta(hours=8))
 RENEW_DROP_PCT = 3.0         # a seen deal counts as new again if >=3% cheaper
 SEEN_FORGET = timedelta(hours=24)
 SUSPECT_PCT = 50.0
@@ -551,13 +564,48 @@ def _airline_label(code: str) -> str:
     return AIRLINE_ZH.get(code, code)
 
 
+def _parse_verified(value) -> datetime | None:
+    """'2026-12-13 19:35:07' (scanner local time = HKT) or ISO -> aware HKT."""
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=HK_TZ)
+    return dt.astimezone(HK_TZ)
+
+
+def _verified_age_h(d: dict, now: datetime | None = None) -> float | None:
+    v = d.get("verified_at")
+    if not v:
+        return None
+    now = now or _now_hk()
+    return max(0.0, (now - v).total_seconds() / 3600)
+
+
+def _age_label(d: dict, now: datetime | None = None) -> str:
+    if d.get("rechecked"):
+        return "啱啱再查過"
+    age = _verified_age_h(d, now)
+    if age is None:
+        return ""
+    if age < 1:
+        return "1小時內查價"
+    return f"{age:.0f}小時前查價"
+
+
 def _trip_fields(cd: dict) -> dict:
     """Return-date / stay / airline / stops for one cheapestDates entry."""
-    out = {"stay": None, "ret": "", "airline_zh": "", "stops_label": ""}
+    out = {"stay": None, "ret": "", "airline_zh": "", "stops_label": "",
+           "verified_at": _parse_verified(cd.get("last_verified")),
+           "dep_iso": "", "ret_iso": ""}
     try:
         dep = datetime(int(cd.get("year") or _now_hk().year), int(cd["month"]), int(cd["day"]))
     except Exception:
         return out
+    out["dep_iso"] = dep.strftime("%Y-%m-%d")
     flight = cd.get("flight") or {}
     stay = cd.get("stay")
     ret = None
@@ -570,6 +618,7 @@ def _trip_fields(cd: dict) -> dict:
         ret = dep + timedelta(days=stay)
     if ret is not None:
         out["stay"] = (ret - dep).days
+        out["ret_iso"] = ret.strftime("%Y-%m-%d")
         out["ret"] = f"{ret.day}日" if ret.month == dep.month else f"{ret.month}月{ret.day}日"
     out["airline_zh"] = _airline_label(flight.get("airline") or "")
     stops = flight.get("stops")
@@ -595,6 +644,9 @@ def _price_line(d: dict) -> str:
     who = " ".join(x for x in (d.get("airline_zh") or _airline_label(d.get("airline") or ""), d.get("stops_label") or "") if x)
     if who:
         bits.append(who)
+    age = _age_label(d)
+    if age:
+        bits.append(age)
     return "   " + " · ".join(bits)
 
 
@@ -1722,6 +1774,101 @@ def fmt_airport_block(
 
 # ---------- Main ----------
 
+def _run_recheck_subprocess(origin: str, dest: str, dep: str, ret: str) -> dict:
+    """Run recheck_price.py (same folder) and return its JSON result."""
+    import subprocess
+    script = os.path.join(os.path.dirname(os.path.realpath(__file__)), "recheck_price.py")
+    py = os.environ.get("FLI_PYTHON") or sys.executable
+    try:
+        out = subprocess.run([py, script, origin, dest, dep, ret], capture_output=True,
+                             text=True, timeout=RECHECK_TIMEOUT_S, check=False)
+        line = (out.stdout or "").strip().splitlines()[-1:] or ["{}"]
+        return json.loads(line[0])
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "reason": "timeout"}
+    except Exception as e:
+        return {"ok": False, "reason": f"runner: {type(e).__name__}"}
+
+
+class Rechecker:
+    """Live re-check of shown prices before the daily summary.
+
+    `runner(origin, dest_code, dep_iso, ret_iso) -> {"ok", "price"|"reason"}`.
+    Keeps a budget, and stops early when fli is missing or Google blocks us,
+    so a broken checker never empties the report.
+    """
+
+    def __init__(self, runner=None, budget: int = RECHECK_MAX, gone_pct: float = RECHECK_GONE_PCT):
+        self.runner = runner or _run_recheck_subprocess
+        self.budget = budget
+        self.gone_pct = gone_pct
+        self.disabled_reason = ""
+        self.blocked = 0
+        self.log: list = []
+
+    def check(self, d: dict, origin: str) -> bool:
+        """Return False if the price is gone; may update `d` in place."""
+        if self.disabled_reason or self.budget <= 0:
+            return True
+        code, dep, ret = (d.get("code") or "").upper(), d.get("dep_iso"), d.get("ret_iso")
+        if len(code) != 3 or not dep or not ret:
+            return True
+        self.budget -= 1
+        res = self.runner(origin, code, dep, ret) or {}
+        old = float(d.get("price") or 0)
+        tag = f"{origin}→{code} {dep}/{ret} HK${old:,.0f}"
+        if not res.get("ok"):
+            reason = str(res.get("reason") or "unknown")
+            self.log.append(f"{tag}: kept (check failed: {reason})")
+            if reason.startswith("import") or reason.startswith("runner"):
+                self.disabled_reason = reason
+            elif reason in ("blocked", "timeout"):
+                self.blocked += 1
+                if self.blocked >= 2:
+                    self.disabled_reason = reason
+            return True
+        new = float(res["price"])
+        if old > 0 and new > old * (1 + self.gone_pct / 100):
+            self.log.append(f"{tag}: GONE (now HK${new:,.0f}) — dropped")
+            return False
+        self.log.append(f"{tag}: ok (now HK${new:,.0f})")
+        d["rechecked"] = True
+        if old > 0 and abs(new - old) >= 1:
+            if d.get("drop_amount"):
+                yest = old - d["drop_amount"]
+                diff = new - yest
+                if yest > 0 and diff < 0:
+                    d["drop_amount"], d["drop_pct"] = diff, diff / yest * 100
+                else:
+                    d["drop_amount"], d["drop_pct"] = 0, 0.0
+            d["price"] = new
+            if d.get("typical"):
+                d["typical_savings"] = (d["typical"] - new) / d["typical"] * 100
+        return True
+
+    def take(self, cands: list, n: int, origin: str) -> list:
+        """First `n` candidates whose price survives the re-check."""
+        out = []
+        for d in cands:
+            if len(out) >= n:
+                break
+            if self.check(d, origin):
+                out.append(d)
+        return out
+
+
+def _fresh_enough(lst: list, now: datetime | None = None) -> list:
+    """Drop 📌 lines whose price was last verified too long ago."""
+    keep = []
+    for d in lst or []:
+        age = _verified_age_h(d, now)
+        if age is not None and age > STALE_MAX_VERIFIED_AGE_H:
+            print(f"  📌 skip {d.get('route_key') or d.get('dest')}: price {age:.0f}h old")
+            continue
+        keep.append(d)
+    return keep
+
+
 def load_report_state() -> dict:
     try:
         with open(REPORT_STATE_PATH, encoding="utf-8") as fh:
@@ -1793,7 +1940,8 @@ def _mark_new(items: list, state: dict, now: datetime, *, always_new: bool = Fal
 
 def build_message(hkg_data, szx_data, cx_data=None, uo_data=None, cooldown: dict | None = None,
                   *, mode: str = "summary", state: dict | None = None,
-                  recent_fingerprints: set[tuple] | None = None) -> tuple[str, dict]:
+                  recent_fingerprints: set[tuple] | None = None,
+                  rechecker: "Rechecker | None" = None) -> tuple[str, dict]:
     """Build the Telegram report and return `(msg, rendered_items)`.
 
     mode='summary': full daily list (top SECTION_TOP_N per section).
@@ -1982,10 +2130,18 @@ def build_message(hkg_data, szx_data, cx_data=None, uo_data=None, cooldown: dict
     state["last_summary_date"] = now.strftime("%Y-%m-%d")
     parts = ["🦅 CompareTiger 機票快訊 · 每日總結", "對比昨日最低價同平時價 · 之後每小時只發新優惠"]
     for bkey, label, fr, st, gen, tot, uo_d, stl, dep in block_specs:
-        fr_shown = _worth(fr)[:fresh_cap]
+        stl = _fresh_enough(stl, now)
+        if rechecker is not None and dep in ("HKG", "SZX"):
+            # Exact-date live check, all airlines — only meaningful for the
+            # all-airline HKG/SZX blocks (CX / UO prices are airline-specific).
+            fr_shown = rechecker.take(_worth(fr), fresh_cap, dep)
+            st_shown = rechecker.take(st, SECTION_TOP_N, dep)
+            stl_shown = rechecker.take(_worth(stl), STALE_SUMMARY_TOP_N, dep)
+        else:
+            fr_shown = _worth(fr)[:fresh_cap]
+            st_shown = st[:SECTION_TOP_N]
+            stl_shown = _worth(stl)[:STALE_SUMMARY_TOP_N]
         uo_shown = _worth(uo_d)[:SECTION_TOP_N] if uo_d is not None else None
-        st_shown = st[:SECTION_TOP_N]
-        stl_shown = _worth(stl)[:STALE_SUMMARY_TOP_N]
         _mark_new(fr_shown, state, now, always_new=True)
         if uo_shown:
             _mark_new(uo_shown, state, now, always_new=True)
@@ -2234,11 +2390,20 @@ def _main_body():
     report_state = load_report_state()
     forced = "summary" if "--summary" in sys.argv else ("delta" if "--delta" in sys.argv else None)
     mode = report_mode(report_state, force=forced)
+    rechecker = None
+    if mode == "summary" and RECHECK_ENABLED and "--no-recheck" not in sys.argv:
+        rechecker = Rechecker()
     msg, rendered_items = build_message(
         hkg, szx, cx, uo,
         cooldown=cooldown, mode=mode, state=report_state,
         recent_fingerprints=recent_fingerprints,
+        rechecker=rechecker,
     )
+    if rechecker is not None:
+        print(f"--- live re-check ({RECHECK_MAX - rechecker.budget} calls"
+              + (f", stopped: {rechecker.disabled_reason}" if rechecker.disabled_reason else "") + ") ---")
+        for line in rechecker.log:
+            print("  " + line)
     if "--preview" in sys.argv:
         # Roger 2026-12-06: side-effect free preview (no send, no cooldown,
         # no SQL, no state). --dry-run keeps its old meaning.
