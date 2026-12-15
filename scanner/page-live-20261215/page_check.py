@@ -6,8 +6,10 @@ Loads ONE public Google Flights page per check and logs the useful fields to
 exports. Runs from its own folder with its own fli copy (PYTHONPATH), so the
 scanner's fli 0.9.0 is untouched. Started by fli_queue_orchestrator.py.
 
-Pace: one page every ~5 min, paused 01:30-08:30 HKT while the calendar scan uses
-the same IP. Two refused pages in a row -> rest 1h, then 2h, then 4h.
+Pace: one page every ~30 min, paused 01:30-08:30 HKT while the calendar scan uses
+the same IP. Two refused pages in a row -> rest 1h; each further refusal -> 2h, then
+4h. The pace is read from the outcome log, so a restart does not cut a rest short.
+Order: routes with a price drop (daily), then one pass over SZX, HKG, UO, CX a week.
 """
 import argparse, fcntl, json, os, random, sys, time
 from datetime import datetime, timedelta, timezone
@@ -18,10 +20,9 @@ OUT = os.path.join(DATA, '.page_details.jsonl')
 OUTCOMES = os.path.join(DATA, '.scan_outcomes.jsonl')
 LOCK = os.path.join(DATA, '.page_check.lock')
 SOURCES = ('SZX', 'HKG', 'UO', 'CX')
-MAX_FAILS = 2
 RESTS = (3600, 7200, 14400)
-RECHECK_HOURS = 20   # do not load the same date again within this time
-MAX_PER_ROUTE = 3    # pages per route per day, so one route cannot hog the day
+DAY_HOURS = 20       # at most one page per route within this time
+PASS_HOURS = 168     # routes without a drop: same date at most once in this time
 
 
 def now():
@@ -33,26 +34,41 @@ def append(path, rec):
         f.write(json.dumps(rec, ensure_ascii=False) + '\n')
 
 
+def tail(path, size=400000):
+    """Parsed records from the end of a JSON-lines file."""
+    out = []
+    try:
+        with open(path, 'rb') as f:
+            f.seek(max(0, os.path.getsize(path) - size))
+            lines = f.read().decode('utf-8', 'ignore').splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
 def recent():
-    """{(route, dep, ret): last check} and {route: checks} for the last RECHECK_HOURS."""
-    last, count = {}, {}
-    cut = datetime.now(HKT) - timedelta(hours=RECHECK_HOURS)
-    if os.path.exists(OUT):
-        for line in open(OUT):
-            try:
-                r = json.loads(line)
-                if datetime.fromisoformat(r['checked_at']) < cut:
-                    continue
-            except (ValueError, KeyError):
-                continue
-            last[(r['route'], r['dep'], r['ret'])] = r['checked_at']
-            count[r['route']] = count.get(r['route'], 0) + 1
-    return last, count
+    """Age in hours of the last check per (route, dep, ret) and per route, and checks per route this week."""
+    dates, routes, count = {}, {}, {}
+    for r in tail(OUT, 4000000):
+        try:
+            age = (datetime.now(HKT) - datetime.fromisoformat(r['checked_at'])).total_seconds() / 3600
+            k = (r['route'], r['dep'], r['ret'])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if age < PASS_HOURS:
+            dates[k] = routes[k[0]] = age
+            count[k[0]] = count.get(k[0], 0) + 1
+    return dates, routes, count
 
 
 def next_target(skip=()):
     """The most useful date to check now, or None. One page serves HKG, UO and CX."""
-    last, count = recent()
+    dates, routes, count = recent()
     best = None
     for rank, src in enumerate(SOURCES):
         try:
@@ -61,16 +77,28 @@ def next_target(skip=()):
             continue
         for r in rows:
             d = next((d for d in r['dates'] if d['key'] and d['key'][1] > datetime.now(HKT).strftime('%Y-%m-%d')), None)
-            if d is None or tuple(d['key']) in last or tuple(d['key']) in skip:
+            if d is None or tuple(d['key']) in skip or routes.get(r['route'], 999) < DAY_HOURS:
                 continue
-            n = count.get(r['route'], 0)
-            if n >= MAX_PER_ROUTE:
+            if not r['drop'] and tuple(d['key']) in dates:
                 continue
-            score = (n, not r['drop'], rank, random.random())
+            score = (not r['drop'], count.get(r['route'], 0), rank, random.random())
             if best is None or score < best[0]:
                 best = (score, {'route': r['route'], 'dep': d['key'][1], 'ret': d['key'][2],
                                 'calendar_price': d['price'], 'source': src})
     return best and best[1]
+
+
+def pace(gap):
+    """(earliest time for the next page, refusals in a row), from the outcome log."""
+    last, fails = 0, 0
+    for r in tail(OUTCOMES):
+        if r.get('kind') != 'page':
+            continue
+        last = datetime.fromisoformat(r['t']).timestamp()
+        fails = 0 if r.get('outcome') in ('ok', 'no_price') else fails + 1
+    if fails >= 2:
+        return last + RESTS[min(fails - 2, len(RESTS) - 1)], fails
+    return last + gap * random.uniform(0.8, 1.3), fails
 
 
 def night():
@@ -145,7 +173,7 @@ def extract(p, parse):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--gap', type=int, default=300)
+    ap.add_argument('--gap', type=int, default=1800)
     ap.add_argument('--limit', type=int, default=0, help='stop after this many pages (0 = run all day)')
     a = ap.parse_args()
     lock = open(LOCK, 'w')
@@ -166,19 +194,19 @@ def main():
         sys.exit(f'wrong fli version {ver}')
     print(now(), 'fli', ver, flush=True)
     client = get_client()
-    fails = pages = blocks = 0
+    pages = 0
     skip = {}
     while not a.limit or pages < a.limit:
+        until, fails = pace(a.gap)
+        if until > time.time():
+            print(now(), 'next page at', datetime.fromtimestamp(until, HKT).strftime('%H:%M'), f'({fails} refusals in a row)', flush=True)
+            time.sleep(until - time.time())
         if night():
             time.sleep(300); continue
         skip = {k: t for k, t in skip.items() if time.time() - t < 7200}
         t = next_target(skip)
         if t is None:
             time.sleep(300); continue
-        if pages:
-            time.sleep(a.gap * random.uniform(0.8, 1.3))
-            if night():
-                continue
         pages += 1
         rec, why = None, None
         try:  # one request, no retries: a refusal must not be hammered
@@ -201,16 +229,9 @@ def main():
         outcome = ('net_error' if 'Connection' in why or 'Timeout' in why else 'throttle') if rec is None else 'ok' if rec['cheapest'] else 'no_price'
         append(OUTCOMES, {'t': now(), 'api': f'page-{ver}', 'kind': 'page', 'ip': 'nas', 'route': t['route'], 'outcome': outcome})
         if rec is None:
-            fails += 1
             skip[(t['route'], t['dep'], t['ret'])] = time.time()
             print(now(), t['route'], 'FAILED', why, flush=True)
-            if fails >= MAX_FAILS:
-                rest = RESTS[min(blocks, len(RESTS) - 1)]
-                blocks += 1; fails = 0
-                print(now(), f'refused twice in a row: resting {rest // 60} min', flush=True)
-                time.sleep(rest)
             continue
-        fails = blocks = 0
         append(OUT, {**t, 'checked_at': now(), **rec})
         c, dr = rec['cheapest'], rec['cheapest_direct']
         print(now(), t['source'], t['route'], t['dep'], t['ret'], 'calendar', t['calendar_price'], '-> page', c and (c['price'], c['airline'], c['codes'], c['dep'][11:], c['stops']),

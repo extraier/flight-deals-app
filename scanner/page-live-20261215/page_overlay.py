@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 DATA = os.environ.get('PAGE_CHECK_DATA', '/data')
 DETAILS = os.path.join(DATA, '.page_details.jsonl')
 PRICE_HOURS = 36    # a checked price is used this long
-REJECT_HOURS = 72   # "no flight from this airport" is trusted this long
+REJECT_HOURS = 240  # "no flight from this airport" / "has flights" is trusted this long (one pass takes a week)
 FLIGHT_HOURS = 168  # flight details stay attached this long while the price matches
 UTC = timezone.utc
 
@@ -39,7 +39,7 @@ def load_details(now=None):
             for line in f:
                 try:
                     r = json.loads(line)
-                    if now - _ts(r['checked_at']) <= timedelta(hours=FLIGHT_HOURS):
+                    if now - _ts(r['checked_at']) <= timedelta(hours=max(FLIGHT_HOURS, REJECT_HOURS)):
                         out[(r['route'], r['dep'], r['ret'])] = r
                 except (ValueError, KeyError, TypeError):
                     continue
@@ -104,7 +104,7 @@ def enrich(rows, source, log=print, now=None):
         if not dates:
             keep.append(row)
             continue
-        route, low_before, rejected, out = row['route'], row.get('price'), False, []
+        route, low_before, rejected, out, proven = row['route'], row.get('price'), False, [], set()
         for cd in dates:
             k = key_of(route, cd)
             rec = det.get(k) if k else None
@@ -123,6 +123,7 @@ def enrich(rows, source, log=print, now=None):
             out.append(cd)
             if not x or not x.get('price'):
                 continue
+            proven.add(id(cd))  # Google sells this date from this airport, even once the price is old
             newer_calendar = bool(cd.get('last_verified')) and _ts(cd['last_verified']) > _ts(rec['checked_at'])
             if age <= timedelta(hours=PRICE_HOURS) and not newer_calendar:
                 if x['price'] > cd['price'] or (x['price'] < cd['price'] and not airline):
@@ -132,15 +133,15 @@ def enrich(rows, source, log=print, now=None):
                 cd['last_verified'] = _ts(rec['checked_at']).astimezone(UTC).strftime('%Y-%m-%d %H:%M:%S')
                 cd['flight'] = site_flight(x, k[2])
                 n['confirmed'] += 1
-            elif x['price'] == cd['price']:
+            elif x['price'] == cd['price'] and age <= timedelta(hours=FLIGHT_HOURS):
                 cd['flight'] = site_flight(x, k[2])
         out.sort(key=lambda c: c['price'])
         targets.append({'route': route, 'drop': bool(row.get('dropAmount')),
                         'dates': [{'key': key_of(route, c), 'price': c.get('calendar_price', c['price']),
                                    'confirmed': bool(c.get('confirmed'))} for c in out[:6]]})
         if rejected:
-            good = [c['price'] for c in out if c.get('confirmed')]
-            out = [c for c in out if c.get('confirmed') or c['price'] >= min(good)] if good else []
+            good = [c['price'] for c in out if id(c) in proven]
+            out = [c for c in out if id(c) in proven or c['price'] >= min(good)] if good else []
         if not out:
             n['hidden'] += 1
             continue

@@ -16,7 +16,8 @@ put(rec('HKG→PEK',0,1,cheapest=fl(2337)))
 R=[row('HKG→PEK',cd(0,1627),cd(1,1700))]; po.enrich(R,'HKG',q); r=R[0]
 assert r['price']==1700 and r['cheapestDates'][1]['price']==2337 and r['cheapestDates'][1]['history']['1d']['diff']==610
 assert r['dropAmount']==-100 and r['dropPrice']==1700
-assert pc.next_target()['dep']==dd(1).strftime('%Y-%m-%d')   # goes on to the new cheapest
+assert pc.next_target() is None   # one page per route per day
+put(rec('HKG→PEK',0,21,cheapest=fl(2337))); assert pc.next_target()['dep']==dd(1).strftime('%Y-%m-%d')   # then the new cheapest
 # 2 newer calendar price wins, flight not attached when price differs
 put(rec('HKG→PEK',0,5,cheapest=fl(2337)))
 R=[row('HKG→PEK',cd(0,1627,last_verified=(now-timedelta(hours=1)).strftime('%Y-%m-%d %H:%M:%S')))]; po.enrich(R,'HKG',q); assert R[0]['price']==1627 and R[0]['cheapestDates'][0]['flight'] is None
@@ -27,6 +28,15 @@ assert [x['route'] for x in R]==['SZX→TPE']; t=json.load(open(W+'/.page_target
 # 4 SZX: confirmed later date shown, cheaper unconfirmed not
 put(rec('SZX→SFO',0,1,flights=0),rec('SZX→SFO',2,1,cheapest=fl(9000,('MU1','MU2'),1)))
 R=[row('SZX→SFO',cd(0,7589),cd(1,7600),cd(2,7700),cd(3,9500))]; po.enrich(R,'SZX',q); assert [c['price'] for c in R[0]['cheapestDates']]==[9000,9500]; f=R[0]['cheapestDates'][0]['flight']; assert f['flight_no']=='MU1 + MU2' and f['dep_time']=='17:25' and f['airline']=='MU'
+# 4b a week-long pass: rejection and proof both outlive the 36h price
+put(rec('SZX→SFO',0,150,flights=0),rec('SZX→SFO',2,100,cheapest=fl(9000)))
+R=[row('SZX→SFO',cd(0,7589),cd(1,7600),cd(2,7700),cd(3,9500))]; po.enrich(R,'SZX',q); assert [c['price'] for c in R[0]['cheapestDates']]==[7700,9500] and not R[0]['cheapestDates'][0].get('confirmed')
+# 4c pace: normal gap, then 1h/2h/4h rests; survives a restart
+import time
+def oc(*o): open(pc.OUTCOMES,'w').write('\n'.join(json.dumps({'t':pc.now(),'kind':'page','outcome':x}) for x in o)+'\n'+json.dumps({'t':pc.now(),'kind':'cal','outcome':'throttle'})+'\n')
+for o,lo,hi in ((['ok'],1440,2340),(['ok','throttle'],1440,2340),(['throttle']*2,3590,3600),(['throttle']*3,7190,7200),(['throttle']*4,14390,14400),(['throttle']*9,14390,14400),(['throttle']*4+['no_price'],1440,2340)):
+    oc(*o); w=pc.pace(1800)[0]-time.time(); assert lo-2<=w<=hi+2,(o,w)
+os.remove(pc.OUTCOMES); assert pc.pace(1800)[0]<time.time()
 # 5 UO: other airline ignored; higher replaces; lower does not
 put(rec('HKG→TPE',0,1,cheapest=fl(500,('CI1',)),by={'UO':fl(1057,('UO114',))}))
 R=[row('HKG→TPE',cd(0,1000))]; po.enrich(R,'UO',q); assert R[0]['price']==1057 and R[0]['cheapestDates'][0]['flight']['flight_no']=='UO114'
