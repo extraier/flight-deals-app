@@ -1791,6 +1791,47 @@ def _run_recheck_subprocess(origin: str, dest: str, dep: str, ret: str) -> dict:
         return {"ok": False, "reason": f"runner: {type(e).__name__}"}
 
 
+def _scanner_throttle_state() -> str:
+    """Non-empty reason when the NAS scanner says Google is throttling us.
+
+    The Mac and the UGREEN share one public IP, so a live re-check while the
+    scanner is throttled only extends the throttle. Reads the shared scan gate
+    and the IP-ban list over the LAN; any failure returns "" (re-check runs,
+    and still stops at the first blocked answer).
+    """
+    if os.environ.get("FLIGHT_RECHECK_GATE", "1") == "0":
+        return ""
+    import subprocess
+    key = os.path.expanduser("~/.ssh/ugreen_nas")
+    if not os.path.exists(key):
+        return ""
+    try:
+        out = subprocess.run(
+            ["ssh", "-i", key, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+             "openclaw@192.168.50.35",
+             "cat /volume1/flight-scanner/.scan_gate.json; echo; echo ---; "
+             "cat /volume1/flight-scanner/.proxy_ip_bans.json"],
+            capture_output=True, text=True, timeout=15,
+        ).stdout
+        gate_txt, _, bans_txt = out.partition("---")
+        try:
+            gate = json.loads(gate_txt.strip() or "{}")
+        except ValueError:
+            gate = {}
+        if gate.get("state") == "closed":
+            return "scan gate closed (" + str(gate.get("reason", ""))[:80] + ")"
+        try:
+            bans = json.loads(bans_txt.strip() or "{}")
+        except ValueError:
+            bans = {}
+        nas = bans.get("nas") if isinstance(bans, dict) else None
+        if isinstance(nas, dict) and float(nas.get("until_epoch", 0)) > datetime.now(timezone.utc).timestamp():
+            return "home IP (nas) in throttle cooldown"
+    except Exception:
+        return ""
+    return ""
+
+
 class Rechecker:
     """Live re-check of shown prices before the daily summary.
 
@@ -1825,7 +1866,7 @@ class Rechecker:
                 self.disabled_reason = reason
             elif reason in ("blocked", "timeout") or reason.startswith("error"):
                 self.blocked += 1
-                if self.blocked >= 2:
+                if self.blocked >= 1:  # one block is enough: do not tax a throttled home IP
                     self.disabled_reason = reason
             return True
         new = float(res["price"])
@@ -2399,6 +2440,9 @@ def _main_body():
     rechecker = None
     if mode == "summary" and RECHECK_ENABLED and "--no-recheck" not in sys.argv:
         rechecker = Rechecker()
+        _gate = _scanner_throttle_state()
+        if _gate:
+            rechecker.disabled_reason = "scanner throttled: " + _gate
     msg, rendered_items = build_message(
         hkg, szx, cx, uo,
         cooldown=cooldown, mode=mode, state=report_state,
