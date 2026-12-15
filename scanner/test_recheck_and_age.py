@@ -24,7 +24,7 @@ def _route(code, name, price, typical, yest=None, verified_h=None, day=10):
     if yest is not None:
         cd["history"]["1d"] = {"price": yest}
     if verified_h is not None:
-        cd["last_verified"] = (_now() - dt.timedelta(hours=verified_h)).strftime("%Y-%m-%d %H:%M:%S")
+        cd["last_verified"] = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=verified_h)).strftime("%Y-%m-%d %H:%M:%S")  # SQLite UTC
     return {"route": code, "destination": {"code": code, "name": f"{name} ({code})"},
             "typicalPrice": typical, "cheapestDates": [cd]}
 

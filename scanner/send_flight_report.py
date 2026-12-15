@@ -565,7 +565,10 @@ def _airline_label(code: str) -> str:
 
 
 def _parse_verified(value) -> datetime | None:
-    """'2026-12-13 19:35:07' (scanner local time = HKT) or ISO -> aware HKT."""
+    """'2026-12-13 19:35:07' (SQLite datetime() = UTC) or ISO -> aware HKT.
+
+    Claude 2026-12-15: naive values were read as HKT, so ages showed 8h too old.
+    """
     if not value:
         return None
     try:
@@ -573,7 +576,9 @@ def _parse_verified(value) -> datetime | None:
     except ValueError:
         return None
     if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=HK_TZ)
+        dt = dt.replace(tzinfo=timezone.utc)
+        if dt > datetime.now(timezone.utc) + timedelta(minutes=10):
+            dt = dt.replace(tzinfo=HK_TZ)  # in the future as UTC -> was local time
     return dt.astimezone(HK_TZ)
 
 
@@ -2440,9 +2445,12 @@ def _main_body():
     rechecker = None
     if mode == "summary" and RECHECK_ENABLED and "--no-recheck" not in sys.argv:
         rechecker = Rechecker()
+        # Claude 2026-12-15: the scan gate is about the old calendar RPC. The
+        # re-check loads the public page, which answered 8/8 while that RPC was
+        # refused on the same IP. It still stops at the first blocked answer.
         _gate = _scanner_throttle_state()
         if _gate:
-            rechecker.disabled_reason = "scanner throttled: " + _gate
+            print("scanner note (re-check still runs): " + _gate)
     msg, rendered_items = build_message(
         hkg, szx, cx, uo,
         cooldown=cooldown, mode=mode, state=report_state,
