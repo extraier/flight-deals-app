@@ -71,6 +71,17 @@ def num(v):
     return v[1] if isinstance(v, list) and len(v) > 1 else None
 
 
+def other_airports(x):
+    out = []
+    if isinstance(x, list):
+        if (len(x) > 2 and isinstance(x[0], str) and len(x[0]) == 3 and x[0].isupper()
+                and isinstance(x[2], list) and x[2] and num(x[2][0])):
+            return [{'airport': x[0], 'price': num(x[2][0])}]
+        for y in x:
+            out += other_airports(y)
+    return out
+
+
 def extract(p, parse):
     rows = []
     for i in (2, 3):
@@ -100,6 +111,8 @@ def extract(p, parse):
     except (IndexError, TypeError):
         pass
     rec['nearby'] = near
+    # When Google has no result for the airport it offers other airports instead.
+    rec['other_airports'] = other_airports(p[6]) if len(p) > 6 else []
     return rec
 
 
@@ -108,6 +121,7 @@ def main():
     ap.add_argument('--limit', type=int, default=12)
     ap.add_argument('--gap', type=int, default=300)
     ap.add_argument('--origin', default='HKG,SZX')
+    ap.add_argument('--routes', default='', help='only these, e.g. SZX-PUS,SZX-DEL')
     a = ap.parse_args()
     try:
         pid = int(open(LOCK).read()); os.kill(pid, 0); print('already running', pid); return
@@ -128,7 +142,11 @@ def main():
     print(now(), 'fli', ver, flush=True)
     client = get_client()
     fails = 0
-    for n, t in enumerate(targets([o for o in a.origin.split(',') if o in SOURCES])[:a.limit]):
+    todo = targets([o for o in a.origin.split(',') if o in SOURCES])
+    if a.routes:
+        want = [r.replace('-', '→') for r in a.routes.split(',')]
+        todo = [t for t in todo if t['route'] in want]
+    for n, t in enumerate(todo[:a.limit]):
         if n:
             time.sleep(a.gap * random.uniform(0.8, 1.3))
         o, d = (resolve_enum(Airport, c) for c in t['route'].split('→'))
@@ -162,7 +180,7 @@ def main():
         c, dr = rec['cheapest'], rec['cheapest_direct']
         print(now(), t['route'], t['dep'], 'calendar', t['calendar_price'], '-> page', c and (c['price'], c['airline'], c['codes'], c['dep'][11:], c['stops']),
               '| direct', dr and (dr['price'], dr['airline'], dr['dep'][11:]), '| usual', rec.get('usual_low'), rec.get('usual_high'),
-              '| hist', len(rec.get('history', [])), '| nearby', rec['nearby'][:1], flush=True)
+              '| hist', len(rec.get('history', [])), '| nearby', rec['nearby'][:1], '| other airports', rec['other_airports'], flush=True)
     os.remove(LOCK)
     print('PAGE_CHECK_DONE', flush=True)
 
