@@ -37,12 +37,35 @@ fi
 ssh "${SSHK[@]}" "$NAS" "command -v python3 >/dev/null && command -v md5sum >/dev/null && docker ps --filter name=fli-scheduler -q | grep -q ." || { echo "NAS preflight failed (python3/md5sum/docker)"; exit 1; }
 
 # --- NAS files, both dirs
-for D in /volume1/flight-scanner /tmp/fli_install_new; do
-  ssh "${SSHK[@]}" "$NAS" "cd $D && md5sum proxy_rotator.py fli_queue_orchestrator.py" > "$W/md5.txt"
+# The UGREEN sftp/scp subsystem cannot see these paths, so copy through ssh.
+put() { # local name, remote dir: upload, verify sha, then overwrite in place (keeps mode/owner)
+  local sum; sum=$(shasum -a 256 "$W/$1" | cut -d' ' -f1)
+  ssh "${SSHK[@]}" "$NAS" "cat > $2/.$1.new" < "$W/$1"
+  ssh "${SSHK[@]}" "$NAS" "cd $2 && [ \"\$(sha256sum .$1.new | cut -d' ' -f1)\" = \"$sum\" ] && cat .$1.new > $1 && rm .$1.new" || { echo "upload failed: $2/$1"; return 1; }
+}
+DIRS="${NAS_DIRS:-/volume1/flight-scanner /tmp/fli_install_new}"
+# check both dirs are the untouched originals BEFORE writing to either
+for D in $DIRS; do
+  ssh "${SSHK[@]}" "$NAS" "cd $D && md5sum proxy_rotator.py fli_queue_orchestrator.py && test -w . && test -w proxy_rotator.py && test -w fli_queue_orchestrator.py && test -w airline_scanner_base.py" > "$W/md5.txt" || { echo "$D missing or not writable"; exit 1; }
   grep -q '^cbc518c73818c4ba1d53933c6fec5898  proxy_rotator.py' "$W/md5.txt" || { echo "$D proxy_rotator.py not the expected original"; cat "$W/md5.txt"; exit 1; }
   grep -q '^b9e358014067555121d430f56b1a401c  fli_queue_orchestrator.py' "$W/md5.txt" || { echo "$D orchestrator not the expected original"; cat "$W/md5.txt"; exit 1; }
-  ssh "${SSHK[@]}" "$NAS" "cd $D && for f in proxy_rotator.py fli_queue_orchestrator.py airline_scanner_base.py; do cp -p \$f \$f.bak-20261215-gate; done"
-  scp -q "${SSHK[@]}" "$W/scan_gate.py" "$W/proxy_rotator.py" "$W/fli_queue_orchestrator.py" "$NAS:$D/"
+done
+for D in $DIRS; do
+  ssh "${SSHK[@]}" "$NAS" "cd $D && for f in proxy_rotator.py fli_queue_orchestrator.py airline_scanner_base.py; do cp -p \$f \$f.bak-20261215-gate || exit 1; done"
+done
+echo "NAS backups OK"
+
+restore() {
+  trap - ERR
+  for D in $DIRS; do
+    ssh "${SSHK[@]}" "$NAS" "cd $D && for f in proxy_rotator.py fli_queue_orchestrator.py airline_scanner_base.py; do cat \$f.bak-20261215-gate > \$f; done"
+  done
+  echo "RESTORED originals, no restart"
+}
+trap 'echo "failed at line $LINENO"; restore; exit 1' ERR
+
+for D in $DIRS; do
+  for F in scan_gate.py proxy_rotator.py fli_queue_orchestrator.py; do put "$F" "$D"; done
   ssh "${SSHK[@]}" "$NAS" "cd $D && python3 - <<'PY'
 p='airline_scanner_base.py'
 s=open(p).read()
@@ -58,13 +81,6 @@ PY"
   echo "$D updated"
 done
 
-restore() {
-  for D in /volume1/flight-scanner /tmp/fli_install_new; do
-    ssh "${SSHK[@]}" "$NAS" "cd $D && for f in proxy_rotator.py fli_queue_orchestrator.py airline_scanner_base.py; do cp -p \$f.bak-20261215-gate \$f; done"
-  done
-  echo "RESTORED originals, no restart"
-}
-
 if ! ssh "${SSHK[@]}" "$NAS" "docker exec fli-scheduler python3 -m py_compile /data/scan_gate.py /data/proxy_rotator.py /data/fli_queue_orchestrator.py /data/airline_scanner_base.py"; then
   restore; exit 1
 fi
@@ -72,6 +88,7 @@ if ! ssh "${SSHK[@]}" "$NAS" "docker exec fli-scheduler python3 -c 'import sys; 
   restore; exit 1
 fi
 echo "compile OK"
+trap - ERR
 
 ssh "${SSHK[@]}" "$NAS" "docker restart fli-scheduler" >/dev/null
 echo "restarted; waiting 120s"
