@@ -33,6 +33,9 @@ if [ "$cur" = "8f580a65e916" ]; then echo "flight report already new"; else
   echo "flight report replaced (backup .bak-20261215)"
 fi
 
+# --- preflight on the NAS before touching anything
+ssh "${SSHK[@]}" "$NAS" "command -v python3 >/dev/null && command -v md5sum >/dev/null && docker ps --filter name=fli-scheduler -q | grep -q ." || { echo "NAS preflight failed (python3/md5sum/docker)"; exit 1; }
+
 # --- NAS files, both dirs
 for D in /volume1/flight-scanner /tmp/fli_install_new; do
   ssh "${SSHK[@]}" "$NAS" "cd $D && md5sum proxy_rotator.py fli_queue_orchestrator.py" > "$W/md5.txt"
