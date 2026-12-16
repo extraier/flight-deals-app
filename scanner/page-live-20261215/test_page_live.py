@@ -46,6 +46,18 @@ R=[row('HKG→TPE',cd(0,1100))]; po.enrich(R,'CX',q); assert 'confirmed' not in 
 put(rec('HKG→PEK',0,1,cheapest=fl(2337))); R=[row('HKG→PEK',cd(0,1627))]; po.enrich(R,'HKG',q); a=copy.deepcopy(R); a[0].pop('totalDestinations'); po.enrich(R,'HKG',q); b=copy.deepcopy(R); b[0].pop('totalDestinations'); assert a==b
 put(rec('HKG→PEK',0,40,cheapest=fl(2337))); R=[row('HKG→PEK',cd(0,1627))]; po.enrich(R,'HKG',q); assert R[0]['price']==1627
 os.remove(po.DETAILS); R=[row('HKG→PEK',cd(0,1627))]; po.enrich(R,'HKG',q); assert R[0]['price']==1627
+# 6b order: UO, then CX, once each on their own date; then drops; a check for HKG does not count as theirs
+def tg(src,*rs): json.dump([{'route':r,'drop':dr,'dates':[{'key':[r,dd(n).strftime('%Y-%m-%d'),dd(n+7).strftime('%Y-%m-%d')],'price':1,'confirmed':False}]} for r,n,dr in rs],open(f'{W}/.page_targets_{src}.json','w'))
+tg('SZX',('SZX→TPE',0,True)); tg('HKG',('HKG→FUK',0,True),('HKG→LAX',0,False)); tg('UO',('HKG→FUK',3,False)); tg('CX',('HKG→LHR',0,False))
+put({**rec('HKG→FUK',0,30),'source':'HKG'})
+got=[]
+for _ in range(9):
+    x=pc.next_target()
+    if not x: break
+    got.append((x['source'],x['route'])); pc.append(pc.OUT,{**x,'checked_at':pc.now()})
+assert got==[('UO','HKG→FUK'),('CX','HKG→LHR'),('SZX','SZX→TPE'),('HKG','HKG→LAX')],got
+put({**rec('HKG→FUK',3,30),'source':'UO'},{**rec('HKG→LHR',0,30),'source':'CX'}); assert pc.next_target()['source'] in ('SZX','HKG')
+for s_ in ('SZX','HKG','UO','CX'): os.remove(f'{W}/.page_targets_{s_}.json')
 # 7 real live data does not break
 live=sys.argv[1] if len(sys.argv)>1 else None
 if live:

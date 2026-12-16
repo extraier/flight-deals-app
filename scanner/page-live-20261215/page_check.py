@@ -9,7 +9,8 @@ scanner's fli 0.9.0 is untouched. Started by fli_queue_orchestrator.py.
 Pace: one page every ~30 min, paused 01:30-08:30 HKT while the calendar scan uses
 the same IP. Two refused pages in a row -> rest 1h; each further refusal -> 2h, then
 4h. The pace is read from the outcome log, so a restart does not cut a rest short.
-Order: routes with a price drop (daily), then one pass over SZX, HKG, UO, CX a week.
+Order (Roger, 16 Dec): each UO then CX route once a week on its own cheapest date, because their
+calendar prices are the oldest; then routes with a price drop (daily); then the rest of SZX, HKG.
 """
 import argparse, fcntl, json, os, random, sys, time
 from datetime import datetime, timedelta, timezone
@@ -19,7 +20,8 @@ DATA = os.environ.get('PAGE_CHECK_DATA', '/data')
 OUT = os.path.join(DATA, '.page_details.jsonl')
 OUTCOMES = os.path.join(DATA, '.scan_outcomes.jsonl')
 LOCK = os.path.join(DATA, '.page_check.lock')
-SOURCES = ('SZX', 'HKG', 'UO', 'CX')
+SOURCES = ('UO', 'CX', 'SZX', 'HKG')
+OWN_PASS = ('UO', 'CX')   # a check made for another source does not count as theirs
 RESTS = (3600, 7200, 14400)
 DAY_HOURS = 20       # at most one page per route within this time
 PASS_HOURS = 168     # routes without a drop: same date at most once in this time
@@ -62,7 +64,8 @@ def recent():
             continue
         if age < PASS_HOURS:
             dates[k] = routes[k[0]] = age
-            count[k[0]] = count.get(k[0], 0) + 1
+            for c in (k[0], (r.get('source'), k[0])):
+                count[c] = count.get(c, 0) + 1
     return dates, routes, count
 
 
@@ -81,7 +84,8 @@ def next_target(skip=()):
                 continue
             if not r['drop'] and tuple(d['key']) in dates:
                 continue
-            score = (not r['drop'], count.get(r['route'], 0), rank, random.random())
+            done = count.get((src, r['route']) if src in OWN_PASS else r['route'], 0)
+            score = (src not in OWN_PASS or done > 0, not r['drop'], done, rank, random.random())
             if best is None or score < best[0]:
                 best = (score, {'route': r['route'], 'dep': d['key'][1], 'ret': d['key'][2],
                                 'calendar_price': d['price'], 'source': src})
