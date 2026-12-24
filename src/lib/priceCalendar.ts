@@ -235,6 +235,38 @@ export function buildPriceCalendar(input: {
   };
 }
 
+/** Cheapest priced day. Ties go to the earlier departure. */
+export function cheapestCell(calendar: PriceCalendar): CalendarCell | null {
+  let best: CalendarCell | null = null;
+  for (const month of calendar.months) {
+    for (const week of month.weeks) {
+      for (const cell of week) {
+        if (cell.price == null) continue;
+        if (
+          !best ||
+          cell.price < (best.price as number) ||
+          (cell.price === best.price && cell.date < best.date)
+        ) {
+          best = cell;
+        }
+      }
+    }
+  }
+  return best;
+}
+
+export function cellByDate(calendar: PriceCalendar, date: string | null): CalendarCell | null {
+  if (!date) return null;
+  for (const month of calendar.months) {
+    for (const week of month.weeks) {
+      for (const cell of week) {
+        if (cell.date === date) return cell;
+      }
+    }
+  }
+  return null;
+}
+
 export function googleFlightsHref(dest: string, depDate: string, retDate?: string | null): string {
   const ret = retDate && stayNights(depDate, retDate) === STAY_NIGHTS ? `+${retDate}` : '';
   return `https://www.google.com/travel/flights?q=HKG+to+${dest}+${depDate}${ret}&gl=hk&hl=zh-TW&curr=HKD`;

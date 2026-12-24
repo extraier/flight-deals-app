@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import {
   WEEKDAYS,
+  cellByDate,
   googleFlightsHref,
   historyRows,
   yesterdayFareMove,
@@ -13,11 +14,22 @@ import {
   type PriceCalendar as PriceCalendarData,
 } from '@/lib/priceCalendar';
 import { fixCityName } from '@/lib/cityNames';
+import { FareHistoryChart } from '@/components/FareHistoryChart';
 
-export function PriceCalendar({ data, title }: { data: PriceCalendarData; title?: string }) {
-  const [selected, setSelected] = useState<CalendarCell | null>(null);
+export function PriceCalendar({
+  data,
+  title,
+  selectedDate,
+  onSelect,
+}: {
+  data: PriceCalendarData;
+  title?: string;
+  selectedDate: string | null;
+  onSelect: (cell: CalendarCell) => void;
+}) {
   const [hoverDate, setHoverDate] = useState<string | null>(null);
   const heading = fixCityName(title || data.name);
+  const selectedCell = cellByDate(data, selectedDate);
 
   return (
     <section className="mb-8 rounded-2xl border border-border bg-card p-4 sm:p-5">
@@ -51,9 +63,9 @@ export function PriceCalendar({ data, title }: { data: PriceCalendarData; title?
                     minPrice={data.minPrice}
                     maxPrice={data.maxPrice}
                     typicalPrice={data.typicalPrice}
-                    selected={selected?.date === cell.date && !!cell.date}
+                    selected={selectedDate === cell.date && !!cell.date}
                     hovered={hoverDate === cell.date && !!cell.date}
-                    onSelect={setSelected}
+                    onSelect={onSelect}
                     onHover={setHoverDate}
                   />
                 ))}
@@ -62,8 +74,20 @@ export function PriceCalendar({ data, title }: { data: PriceCalendarData; title?
           ))}
         </div>
 
-        <DayPanel cell={selected} dest={data.dest} typicalPrice={data.typicalPrice} />
+        <DayPanel cell={selectedCell} dest={data.dest} typicalPrice={data.typicalPrice} />
       </div>
+
+      {selectedCell?.price != null && (
+        <FareHistoryChart
+          departure={data.departure}
+          dest={data.dest}
+          cityZh={heading}
+          depDate={selectedCell.date}
+          retDate={selectedCell.retDate}
+          price={selectedCell.price}
+          nights={data.stayNights}
+        />
+      )}
 
       <MoveNote />
     </section>

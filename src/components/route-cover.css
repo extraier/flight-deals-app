@@ -1,0 +1,188 @@
+/* Typographic luggage tag. Condensed cut: Big Shoulders Display + Noto Sans TC. */
+
+.route-cover {
+  margin: 0 0 0.7rem;
+}
+
+.tag-plate {
+  display: flex;
+  align-items: stretch;
+  min-height: 118px;
+  border-radius: 1rem;
+  overflow: hidden;
+  color: var(--color-card-foreground);
+  background:
+    linear-gradient(
+      100deg,
+      color-mix(in srgb, var(--dest-accent) 16%, var(--color-card)),
+      var(--color-card) 62%
+    );
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--color-foreground) 10%, transparent);
+}
+
+html.dark .tag-plate {
+  background:
+    linear-gradient(
+      100deg,
+      color-mix(in srgb, var(--dest-accent) 30%, var(--color-card)),
+      var(--color-card) 68%
+    );
+}
+
+.tag-stub {
+  flex: 0 0 4.35rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.15rem;
+  padding: 0.55rem 0.2rem;
+  background: var(--dest-accent);
+  color: var(--dest-ink);
+}
+
+.tag-stub-kicker,
+.tag-stub-route,
+.tag-meta {
+  font-family: "Noto Sans TC", "PingFang TC", "Hiragino Sans CNS", "Microsoft JhengHei", sans-serif;
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.tag-stub-kicker { opacity: 0.85; }
+.tag-stub-route { opacity: 0.9; }
+
+.tag-stub-code,
+.tag-city-en {
+  font-family: var(--font-tag-en), "Big Shoulders Display", "Arial Narrow", Impact, sans-serif;
+  font-weight: 900;
+  font-optical-sizing: none;
+  font-variation-settings: "opsz" 72, "wght" 900;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  line-height: 0.86;
+}
+
+.tag-stub-code {
+  font-weight: 800;
+  font-variation-settings: "opsz" 72, "wght" 800;
+  font-size: 1.7rem;
+  letter-spacing: 0.04em;
+  line-height: 1;
+}
+
+.tag-perf {
+  width: 14px;
+  flex-shrink: 0;
+  background-color: var(--color-card);
+  background-image: radial-gradient(circle at center, var(--color-background) 3.2px, transparent 3.4px);
+  background-size: 14px 11px;
+  background-repeat: repeat-y;
+  background-position: center -2px;
+  box-shadow: inset 1px 0 0 var(--color-border), inset -1px 0 0 var(--color-border);
+}
+
+.tag-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.7rem 1rem;
+  padding: 0.55rem 0.85rem 0.6rem 0.7rem;
+}
+
+.tag-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.12rem;
+}
+
+.tag-fare {
+  flex: 0 0 auto;
+  text-align: right;
+  margin-left: 0.25rem;
+}
+
+.tag-fare .amt {
+  font-family: inherit;
+  font-size: clamp(1.5rem, 4.6vw, 1.875rem);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1;
+  color: #009767;
+}
+
+html.dark .tag-fare .amt { color: #00d294; }
+
+.tag-fare .unit {
+  margin-top: 0.18rem;
+  font-family: "Noto Sans TC", "PingFang TC", sans-serif;
+  font-size: 0.875rem;
+  color: var(--color-muted-foreground);
+  text-align: right;
+}
+
+.tag-meta {
+  font-size: 10px;
+  color: var(--color-muted-foreground);
+}
+
+.tag-city-en {
+  font-size: clamp(2.35rem, 9.2vw, 4.15rem);
+  color: var(--color-card-foreground);
+}
+
+.tag-city-en.len-m { font-size: clamp(1.85rem, 6.8vw, 3.05rem); }
+.tag-city-en.len-l { font-size: clamp(1.35rem, 4.8vw, 2.2rem); }
+
+.tag-city-zh {
+  font-family: "Noto Sans TC", "PingFang TC", "Hiragino Sans CNS", "Microsoft JhengHei", sans-serif;
+  font-weight: 900;
+  font-size: clamp(1.15rem, 3.4vw, 1.55rem);
+  line-height: 1.1;
+  letter-spacing: 0.12em;
+  color: var(--color-card-foreground);
+}
+
+.tag-itinerary {
+  margin: 0.22rem 0 0;
+  font-family: "Noto Sans TC", "PingFang TC", "Hiragino Sans CNS", "Microsoft JhengHei", sans-serif;
+  font-size: clamp(11px, 2.7vw, 13px);
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--color-muted-foreground);
+  text-wrap: pretty;
+}
+
+.tag-itinerary .itin-break { display: inline; }
+
+@media (max-width: 560px) {
+  .tag-body {
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0.35rem 0.7rem;
+  }
+  .tag-main { flex: 1 1 100%; }
+  .tag-fare {
+    flex: 1 1 100%;
+    margin-left: 0;
+    text-align: right;
+  }
+  .tag-itinerary .itin-break {
+    display: block;
+    width: 0;
+    height: 0;
+    overflow: hidden;
+    margin: 0;
+    font-size: 0;
+    line-height: 0;
+  }
+}
