@@ -32,6 +32,7 @@ Threshold tuning:
 """
 from __future__ import annotations
 from datetime import datetime, timedelta, timezone
+import fcntl
 import json
 import os
 import sys
@@ -82,7 +83,33 @@ DATA_DIR = os.environ.get(
 FRESH_DROP_MIN_PCT = 1.0
 FRESH_DROP_TOP_N = 10
 STALE_DROP_TOP_N = 10
-STABLE_DEAL_MIN_PCT = 15.0
+STABLE_DEAL_MIN_PCT = 20.0   # Roger 2026-12-06: was 15; drop weak "10-19% below usual" lines
+# Roger 2026-12-06: hourly sends only carry NEW items (new deal, or >=3% lower
+# than when last seen). A full summary goes out once a day at SUMMARY_HOUR HKT.
+SUMMARY_HOUR = 9
+SECTION_TOP_N = 5            # max lines per section (summary and hourly)
+STALE_SUMMARY_TOP_N = 3      # 📌 already-alerted lines, summary only
+# Roger 2026-12-14: a 📌 "仍然係低價" line must come from a recent scan. The
+# HKG→SYD HK$3,026 line in the 09:00 summary was 13h old and gone when he
+# checked. Lines whose cheapest date was last verified longer ago than this
+# are left out of 📌; every line with a known scan time shows its age.
+STALE_MAX_VERIFIED_AGE_H = float(os.environ.get("FLIGHT_STALE_MAX_AGE_H", "12"))
+# Roger 2026-12-14: re-check the shown HKG/SZX prices live (Google Flights,
+# exact dates) right before the daily summary; a price that has gone up by
+# more than RECHECK_GONE_PCT is dropped. Failed checks keep the line.
+RECHECK_ENABLED = os.environ.get("FLIGHT_RECHECK", "1") not in ("0", "false", "FALSE")
+RECHECK_MAX = int(os.environ.get("FLIGHT_RECHECK_MAX", "12"))
+RECHECK_GONE_PCT = float(os.environ.get("FLIGHT_RECHECK_GONE_PCT", "5"))
+RECHECK_TIMEOUT_S = 60
+HK_TZ = timezone(timedelta(hours=8))
+RENEW_DROP_PCT = 3.0         # a seen deal counts as new again if >=3% cheaper
+SEEN_FORGET = timedelta(hours=24)
+SUSPECT_PCT = 50.0
+FRESH_SHOW_MIN_TYPICAL_PCT = 15.0  # a 🔥 drop is only shown if also >=15% below usual           # >= this far below usual: add a "please re-check" note
+REPORT_STATE_PATH = os.environ.get(
+    "FLIGHT_REPORT_STATE_PATH",
+    os.path.expanduser("~/.cache/comparetiger/hourly_report_state.json"),
+)
 STABLE_DEAL_TOP_N = 8
 
 # Cooldown store: route_key -> ISO datetime of last Telegram alert.
@@ -99,8 +126,17 @@ STABLE_DEAL_TOP_N = 8
 # repeats. The phantom-repeat failure mode is also addressed in
 # extract_deals by the NOISE_FLOOR_AMOUNT / NOISE_FLOOR_PCT gate — both
 # fixes together close the bug.
-COOLDOWN_PATH = os.path.expanduser(
-    "~/.cache/comparetiger/drop_alert_cooldown.json"
+COOLDOWN_PATH = os.environ.get(
+    "FLIGHT_COOLDOWN_PATH",
+    os.path.expanduser("~/.cache/comparetiger/drop_alert_cooldown.json"),
+)
+ALERTS_DB_PATH = os.environ.get(
+    "FLIGHT_ALERTS_DB_PATH",
+    os.path.expanduser("~/.cache/comparetiger/drop_alerts.db"),
+)
+LOCK_PATH = os.environ.get(
+    "FLIGHT_LOCK_PATH",
+    os.path.expanduser("~/.cache/comparetiger/send_flight_report.lock"),
 )
 COOLDOWN_WINDOW = timedelta(hours=24)  # used for GC of old entries
 # Hermes 2026-08-14: change dedup window from "same HK calendar day" to
@@ -164,6 +200,20 @@ PHANTOM_PRICE_PCT = 0.01        # 1% of previously-alerted price
 # Bumped from 12h → 36h to give a 12h buffer beyond the funnel cache.
 CX_MAX_DATA_AGE = timedelta(hours=36)
 UO_MAX_DATA_AGE = timedelta(hours=36)
+
+# Freshness guard (2026-12-10): if the primary scan data is older than 2h,
+# suppress deal sends and emit a one-line stale warning at most once per 6h.
+SCAN_MAX_DATA_AGE = timedelta(hours=2)
+SZX_MAX_DATA_AGE = SCAN_MAX_DATA_AGE
+CLOCK_SKEW_BUFFER = timedelta(minutes=5)
+STALE_NOTICE_COOLDOWN = timedelta(hours=6)
+STALE_NOTICE_STATE_PATH = os.environ.get(
+    "FLIGHT_STALE_STATE_PATH",
+    os.path.join(
+        os.path.dirname(os.path.realpath(__file__)),
+        "send_flight_report_stale_state.json",
+    ),
+)
 
 
 # ---------- I/O helpers ----------
@@ -318,45 +368,72 @@ def fetch_json_url(url: str, timeout: float = 15.0):
 
 
 def load_with_fallback(fetch_fn, fallback_path: str):
-    """Try LOCAL first (synced hourly from NAS), fall back to live API.
+    """Try LOCAL first if it is at most SCAN_MAX_DATA_AGE (2h) old
+    (allowing a 5-minute clock-skew buffer). Otherwise try the live API
+    and return whichever source has the newer `generated` timestamp.
 
-    Hermes 2026-09-21: was trying live API first, but Vercel cache often lags
-    the NAS sync by hours. Local file (sync_flightdeals.sh cron @ :17 every
-    hour) is fresher because it bypasses Vercel's static fallback.
-    Hermes 2026-10-19 (Bug Z): the live Vercel API at the
-    `flight-deals-7w7r79wx5-extraiers-projects.vercel.app` URL was serving
-    a 28-day-old `static-fallback` because the source repo's Vercel deploy
-    stopped syncing after the Cloudflare-funnel cutover. The 6-hour
-    threshold was too tight — the local file is at most 1 hour stale when
-    sync_flightdeals.sh runs, and never more than 2 hours behind real
-    time. Widened the threshold to 48 hours so we trust the local file
-    even when the NAS exporter briefly stalls (weekend/maintenance).
-    Live API still used as a hard fallback when local is missing.
+    Only when BOTH local and API are stale or unavailable will downstream
+    `_stale_scan_notice()` emit a stale warning.
     """
+    now = _now_hk()
     local = load_json(fallback_path)
-    if local and local.get("results"):
-        local_gen = local.get("generated", "")
-        # If local file has a valid generated timestamp within 48 hours, prefer it.
-        # The NAS exporter runs hourly; sync_flightdeals.sh syncs every hour.
-        # 48h is a safety net for NAS-down weekends.
-        try:
-            stamp = datetime.fromisoformat(local_gen.replace("Z", "+00:00"))
-            if stamp.tzinfo is None:
-                stamp = stamp.replace(tzinfo=timezone.utc)
-            age = _now_hk() - stamp.astimezone(_now_hk().tzinfo)
-            if timedelta(hours=0) <= age <= timedelta(hours=48):
-                print(f"  using local {fallback_path} (age={age}, generated={local_gen})")
-                return local
-        except Exception:
-            pass
-    # Local stale or invalid — try live API as backup
-    data = fetch_fn()
-    if data:
-        return data
-    if local:
-        print(f"  live fetch failed — using local file {fallback_path}")
+    local_valid = isinstance(local, dict) and bool(local.get("results"))
+    local_ts = _parse_generated_hk(local.get("generated")) if isinstance(local, dict) else None
+
+    if local_valid and local_ts is not None:
+        local_age = now - local_ts
+        if -CLOCK_SKEW_BUFFER <= local_age <= SCAN_MAX_DATA_AGE:
+            print(f"  using local {fallback_path} (age={local_age}, generated={local.get('generated', '')})")
+            return local
+
+    # Local missing, invalid, or older than SCAN_MAX_DATA_AGE — try live API
+    # and pick whichever valid source has the newer generated timestamp.
+    api = fetch_fn()
+    api_valid = isinstance(api, dict) and bool(api.get("results"))
+    api_ts = _parse_generated_hk(api.get("generated")) if isinstance(api, dict) else None
+
+    if api_valid and not local_valid:
+        print(f"  using live API (generated={api.get('generated', '')})")
+        return api
+    if local_valid and not api_valid:
+        print(
+            f"  live fetch unavailable/empty — using local file {fallback_path} "
+            f"(generated={local.get('generated', '')})"
+        )
         return local
-    return None
+    if api_valid and local_valid:
+        max_valid_ts = now + CLOCK_SKEW_BUFFER
+        api_ts_ok = api_ts is not None and api_ts <= max_valid_ts
+        local_ts_ok = local_ts is not None and local_ts <= max_valid_ts
+        if api_ts_ok and local_ts_ok:
+            if api_ts >= local_ts:
+                print(
+                    f"  using live API (newer: api={api.get('generated', '')} "
+                    f">= local={local.get('generated', '')})"
+                )
+                return api
+            print(
+                f"  using local {fallback_path} (newer: local={local.get('generated', '')} "
+                f"> api={api.get('generated', '')})"
+            )
+            return local
+        if api_ts_ok:
+            print(f"  using live API (local timestamp invalid/skewed, api={api.get('generated', '')})")
+            return api
+        if local_ts_ok:
+            print(f"  using local {fallback_path} (API timestamp invalid/skewed, local={local.get('generated', '')})")
+            return local
+        if local_ts is not None and (api_ts is None or local_ts > api_ts):
+            return local
+        return api
+
+    # Neither source has usable results; return whichever dict exists (newest timestamp first)
+    # so `_stale_scan_notice()` can still report the last-known timestamp if present.
+    if isinstance(api, dict) and isinstance(local, dict):
+        if api_ts is not None and (local_ts is None or api_ts >= local_ts):
+            return api
+        return local
+    return api if isinstance(api, dict) else (local if isinstance(local, dict) else None)
 
 
 # ---------- Cooldown (daily dedup of Telegram fresh-drop alerts) ----------
@@ -444,6 +521,157 @@ IATA_NAME_CN = {
 }
 
 
+# Roger 2026-12-06: display-name fixes (traditional Chinese, HK usage). Applied
+# only to the DISPLAY label; route_key / cooldown keys keep the raw name.
+DISPLAY_NAME_FIX = {
+    '洛杉矶': '洛杉磯',
+    '卡塔爾': '多哈',
+    '迪拜': '杜拜',
+    '巴厘島': '峇里島',
+    '巴塞羅拿': '巴塞羅那',
+    '胡志明': '胡志明市',
+}
+
+AIRLINE_ZH = {
+    'CX': '國泰', 'UO': '香港快運', 'HX': '香港航空', 'HB': '大灣區航空',
+    'MU': '東航', 'CZ': '南航', 'CA': '國航', 'HU': '海航', 'FM': '上航',
+    'ZH': '深航', 'MF': '廈航', '3U': '川航', 'HO': '吉祥', '9C': '春秋',
+    'JL': '日航', 'NH': '全日空', 'MM': '樂桃', 'GK': '捷星日本',
+    'KE': '大韓', 'OZ': '韓亞', '7C': '濟州航空', 'LJ': '真航空', 'TW': '德威',
+    'ZE': '易斯達', 'BX': '釜山航空', 'RS': '首爾航空',
+    'CI': '華航', 'BR': '長榮', 'JX': '星宇', 'IT': '台灣虎航',
+    'SQ': '新航', 'TR': '酷航', 'MH': '馬航', 'AK': '亞航', 'D7': '亞航X',
+    'FD': '泰亞航', 'TG': '泰航', 'VZ': '泰越捷', 'VJ': '越捷', 'VN': '越航',
+    'PR': '菲航', '5J': '宿霧太平洋', 'Z2': '菲亞航', 'GA': '印尼鷹航',
+    'EK': '阿聯酋', 'EY': '阿提哈德', 'QR': '卡塔爾航空', 'TK': '土航',
+    'BA': '英航', 'AF': '法航', 'KL': '荷航', 'LH': '漢莎', 'LX': '瑞士航空',
+    'AY': '芬航', 'QF': '澳航', 'NZ': '新西蘭航空', 'UA': '聯合', 'AA': '美航',
+    'DL': '達美', 'AC': '加航', 'AI': '印航', 'UL': '斯里蘭卡航空', 'ET': '埃塞俄比亞航空',
+}
+
+
+def _display_name(name: str) -> str:
+    """'札幌 (CTS)' -> '札幌'; '洛杉矶' -> '洛杉磯'. Display only."""
+    import re as _re
+    text = _re.sub(r"\s*[(（]\s*[A-Z0-9]{3}\s*[)）]\s*$", "", name or "").strip()
+    return DISPLAY_NAME_FIX.get(text, text)
+
+
+def _airline_label(code: str) -> str:
+    code = (code or "").strip().lstrip("_").upper()
+    if not code:
+        return ""
+    return AIRLINE_ZH.get(code, code)
+
+
+def _parse_verified(value) -> datetime | None:
+    """'2026-12-13 19:35:07' (SQLite datetime() = UTC) or ISO -> aware HKT.
+
+    Claude 2026-12-15: naive values were read as HKT, so ages showed 8h too old.
+    """
+    if not value:
+        return None
+    try:
+        dt = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+        if dt > datetime.now(timezone.utc) + timedelta(minutes=10):
+            dt = dt.replace(tzinfo=HK_TZ)  # in the future as UTC -> was local time
+    return dt.astimezone(HK_TZ)
+
+
+def _verified_age_h(d: dict, now: datetime | None = None) -> float | None:
+    v = d.get("verified_at")
+    if not v:
+        return None
+    now = now or _now_hk()
+    return max(0.0, (now - v).total_seconds() / 3600)
+
+
+def _age_label(d: dict, now: datetime | None = None) -> str:
+    if d.get("rechecked"):
+        return "啱啱再查過"
+    age = _verified_age_h(d, now)
+    if age is None:
+        return ""
+    if age < 1:
+        return "1小時內查價"
+    return f"{age:.0f}小時前查價"
+
+
+def _trip_fields(cd: dict) -> dict:
+    """Return-date / stay / airline / stops for one cheapestDates entry."""
+    out = {"stay": None, "ret": "", "airline_zh": "", "stops_label": "",
+           "verified_at": _parse_verified(cd.get("last_verified")),
+           "dep_iso": "", "ret_iso": ""}
+    try:
+        dep = datetime(int(cd.get("year") or _now_hk().year), int(cd["month"]), int(cd["day"]))
+    except Exception:
+        return out
+    out["dep_iso"] = dep.strftime("%Y-%m-%d")
+    flight = cd.get("flight") or {}
+    stay = cd.get("stay")
+    ret = None
+    if flight.get("ret_date"):
+        try:
+            ret = datetime.fromisoformat(str(flight["ret_date"])[:10])
+        except ValueError:
+            ret = None
+    if ret is None and isinstance(stay, int) and stay > 0:
+        ret = dep + timedelta(days=stay)
+    if ret is not None:
+        out["stay"] = (ret - dep).days
+        out["ret_iso"] = ret.strftime("%Y-%m-%d")
+        out["ret"] = f"{ret.day}日" if ret.month == dep.month else f"{ret.month}月{ret.day}日"
+    out["airline_zh"] = _airline_label(flight.get("airline") or "")
+    stops = flight.get("stops")
+    rstops = flight.get("return_stops")
+    if flight.get("direct") is True or (stops == 0 and rstops in (0, None)):
+        out["stops_label"] = "直航"
+    elif isinstance(stops, int) and stops > 0:
+        out["stops_label"] = f"轉機{stops}次"
+    elif isinstance(rstops, int) and rstops > 0:
+        out["stops_label"] = "回程轉機"
+    return out
+
+
+def _price_line(d: dict) -> str:
+    """'HK$1,059 · 3月4日–11日 來回7晚 · 東航 直航'"""
+    bits = [f"HK${d['price']:,.0f}"]
+    when = d["dep"]
+    if d.get("ret"):
+        when += f"–{d['ret']}"
+    if d.get("stay"):
+        when += f" 來回{d['stay']}晚"
+    bits.append(when)
+    who = " ".join(x for x in (d.get("airline_zh") or _airline_label(d.get("airline") or ""), d.get("stops_label") or "") if x)
+    if who:
+        bits.append(who)
+    age = _age_label(d)
+    if age:
+        bits.append(age)
+    return "   " + " · ".join(bits)
+
+
+def _typical_line(d: dict) -> str:
+    """'平時 HK$2,228 → 平52%' (+ re-check note for suspiciously big gaps)."""
+    pct = d.get("typical_savings") or 0
+    typical = d.get("typical")
+    if typical:
+        line = f"平時 HK${typical:,.0f} → 平{pct:.0f}%"
+    else:
+        line = f"比平時平{pct:.0f}%"
+    if pct >= SUSPECT_PCT:
+        line += " ⚠️ 異常平，請再查"
+    return line
+
+
+def _title(icon: str, d: dict) -> str:
+    return f"{icon} {d.get('label') or _display_name(d['dest'])}" + (" 🆕" if d.get("_new") else "")
+
+
 def _localize_dest(dest: dict | None, fallback_code: str = "") -> str:
     """Return a Cantonese-traditional-Chinese destination label like '廣島 (HIJ)'.
 
@@ -463,18 +691,123 @@ def _localize_dest(dest: dict | None, fallback_code: str = "") -> str:
 
 
 def data_is_fresh(data: dict | None, max_age: timedelta) -> bool:
-    """Return True when data.generated is parseable and within max_age."""
-    generated = (data or {}).get("generated")
-    if not generated:
+    """Return True when data.generated is parseable and within max_age
+    (allowing a CLOCK_SKEW_BUFFER future-skew margin)."""
+    stamp = _parse_generated_hk((data or {}).get("generated"))
+    if stamp is None:
         return False
+    age = _now_hk() - stamp
+    return -CLOCK_SKEW_BUFFER <= age <= max_age
+
+
+def _parse_generated_hk(iso: str | None) -> datetime | None:
+    """Parse scanner `generated` ISO timestamp (naive treated as UTC) -> HK datetime."""
+    if not iso:
+        return None
     try:
-        stamp = datetime.fromisoformat(generated.replace("Z", "+00:00"))
-        if stamp.tzinfo is None:
-            stamp = stamp.replace(tzinfo=timezone(timedelta(hours=8)))
-        age = _now_hk() - stamp.astimezone(_now_hk().tzinfo)
-        return timedelta(0) <= age <= max_age
+        stamp = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
     except (TypeError, ValueError):
-        return False
+        return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(timezone(timedelta(hours=8)))
+
+
+def _stale_scan_notice(hkg_data: dict | None, szx_data: dict | None = None,
+                       now: datetime | None = None) -> str | None:
+    """Return a one-line warning if primary (HKG) scan data is missing, empty,
+    or > SCAN_MAX_DATA_AGE old (with CLOCK_SKEW_BUFFER), else None."""
+    now = now or _now_hk()
+    if not hkg_data or ("results" in hkg_data and not hkg_data.get("results")):
+        gen_hk = _parse_generated_hk((hkg_data or {}).get("generated"))
+        ts_label = gen_hk.strftime("%Y-%m-%d %H:%M") if gen_hk is not None else "未知"
+        return f"機票掃描器停咗，資料最後更新喺 {ts_label} HKT"
+    gen_hk = _parse_generated_hk(hkg_data.get("generated"))
+    if gen_hk is not None and -CLOCK_SKEW_BUFFER <= (now - gen_hk) <= SCAN_MAX_DATA_AGE:
+        return None
+    ts_label = gen_hk.strftime("%Y-%m-%d %H:%M") if gen_hk is not None else "未知"
+    return f"機票掃描器停咗，資料最後更新喺 {ts_label} HKT"
+
+
+def _stale_notice_allowed(now: datetime | None = None,
+                          state_path: str | None = None) -> bool:
+    """Return True if no stale warning was sent within STALE_NOTICE_COOLDOWN."""
+    now = now or _now_hk()
+    path = state_path or STALE_NOTICE_STATE_PATH
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        last_ts = data.get("last_sent_at") if isinstance(data, dict) else None
+        if last_ts:
+            last_dt = datetime.fromisoformat(last_ts)
+            if last_dt.tzinfo is None:
+                last_dt = last_dt.replace(tzinfo=timezone(timedelta(hours=8)))
+            if (now - last_dt) < STALE_NOTICE_COOLDOWN:
+                return False
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        print(f"stale state read failed (non-fatal): {e}")
+    return True
+
+
+def _record_stale_notice_sent(now: datetime | None = None,
+                              generated: str = "",
+                              state_path: str | None = None) -> None:
+    """Persist the timestamp of the last stale warning next to this script."""
+    now = now or _now_hk()
+    path = state_path or STALE_NOTICE_STATE_PATH
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump({"last_sent_at": now.isoformat(), "generated": generated}, fh, ensure_ascii=False)
+        os.replace(tmp, path)
+    except Exception as e:
+        print(f"stale state save failed (non-fatal): {e}")
+
+
+def _clear_stale_notice_state(state_path: str | None = None) -> None:
+    """Reset stale-notice cooldown once scan data is fresh again so the next outage alerts promptly."""
+    path = state_path or STALE_NOTICE_STATE_PATH
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        print(f"stale state clear failed (non-fatal): {e}")
+
+
+def _acquire_run_lock(lock_path: str | None = None):
+    """Acquire a non-blocking exclusive flock to prevent overlapping launchd runs.
+
+    Returns (acquired: bool, file_handle | None). When another process holds the
+    lock, returns (False, None). OS releases the lock automatically on exit/crash.
+    """
+    path = lock_path or LOCK_PATH
+    fh = None
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        fh = open(path, "w", encoding="utf-8")
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fh.write(f"{os.getpid()}\n")
+        fh.flush()
+        return True, fh
+    except BlockingIOError:
+        if fh is not None:
+            try:
+                fh.close()
+            except Exception:
+                pass
+        return False, None
+    except Exception as e:
+        if fh is not None:
+            try:
+                fh.close()
+            except Exception:
+                pass
+        print(f"run lock setup failed (non-fatal, proceeding): {e}")
+        return True, None
 
 
 def load_cooldown() -> dict:
@@ -543,7 +876,10 @@ def _cooldown_alerted_at(entry) -> datetime | None:
     if not ts:
         return None
     try:
-        return datetime.fromisoformat(ts)
+        parsed = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone(timedelta(hours=8)))
+        return parsed.astimezone(timezone(timedelta(hours=8)))
     except (ValueError, TypeError):
         return None
 
@@ -597,7 +933,7 @@ def save_cooldown(data: dict) -> None:
     parent = _os.path.dirname(COOLDOWN_PATH)
     try:
         _os.makedirs(parent, exist_ok=True)
-        tmp = COOLDOWN_PATH + ".tmp"
+        tmp = f"{COOLDOWN_PATH}.{_os.getpid()}.tmp"
         with open(tmp, "w") as f:
             json.dump(data, f, indent=2, sort_keys=True)
         _os.replace(tmp, COOLDOWN_PATH)
@@ -616,7 +952,109 @@ def _cooldown_alerted(entry) -> datetime | None:
 
 
 
-def filter_with_stale_alerted(fresh: list, cooldown: dict) -> tuple[list, list]:
+def _parse_route_airport_and_dest(route_key: str, dest: str = "") -> tuple[str, str]:
+    """Extract (scope_airport, normalized_dest_name) from a route_key."""
+    rk = route_key or ""
+    parts = rk.split("→")
+    if len(parts) >= 3 and parts[1] in ("UO", "CX", "HKE"):
+        scope = f"{parts[1]}:{parts[0]}"
+        raw_dest = "→".join(parts[2:])
+    elif len(parts) >= 2:
+        scope = parts[0]
+        raw_dest = "→".join(parts[1:])
+    else:
+        scope = ""
+        raw_dest = dest or rk
+    return scope, _display_name(raw_dest)
+
+
+def _deal_dedup_keys(d: dict) -> list[tuple]:
+    """Build (scope, dest_id, dep_label, rounded_price) keys for route+date+price dedup."""
+    dep = (d.get("dep") or "").strip()
+    price = d.get("price")
+    if not dep or price is None:
+        return []
+    try:
+        price_int = int(round(float(price)))
+    except (TypeError, ValueError):
+        return []
+    scope, dest_clean = _parse_route_airport_and_dest(
+        d.get("route_key") or "", d.get("dest") or ""
+    )
+    base_airport = scope.split(":", 1)[1] if ":" in scope else scope
+    scopes = [s for s in dict.fromkeys((scope, base_airport)) if s]
+    code = (d.get("code") or "").strip().upper()
+    if not code:
+        import re as _re
+        m = _re.search(r"[(（]\s*([A-Z]{3})\s*[)）]", d.get("dest") or d.get("route_key") or "")
+        if m:
+            code = m.group(1)
+    keys = []
+    for sc in scopes:
+        if code:
+            keys.append((sc, f"code:{code}", dep, price_int))
+        if dest_clean:
+            keys.append((sc, f"name:{dest_clean}", dep, price_int))
+    return keys
+
+
+def load_recent_sql_fingerprints(
+    window: timedelta = COOLDOWN_DEDUP_WINDOW,
+    db_path: str | None = None,
+    now: datetime | None = None,
+) -> set[tuple]:
+    """Load (airport, dest_id, dep_label, rounded_price) tuples alerted within `window`
+    from drop_alerts.db as a fallback dedup layer if JSON state files are lost/corrupt."""
+    import sqlite3 as _sqlite3
+    path = db_path or ALERTS_DB_PATH
+    if not path or not os.path.exists(path):
+        return set()
+    now_hk = now or _now_hk()
+    cutoff = now_hk - window
+    fps: set[tuple] = set()
+    try:
+        conn = _sqlite3.connect(path)
+        try:
+            rows = conn.execute(
+                "SELECT airport, airline, dest_code, dest_name, dep_date_label, price, detected_at "
+                "FROM alerts WHERE dep_date_label IS NOT NULL AND price IS NOT NULL"
+            ).fetchall()
+        finally:
+            conn.close()
+        for airport, airline, dest_code, dest_name, dep_label, price, detected_at in rows:
+            dt_val = _cooldown_alerted_at(detected_at)
+            if dt_val is None or dt_val < cutoff:
+                continue
+            dep = (dep_label or "").strip()
+            ap = (airport or "").strip().upper()
+            al = (airline or "").strip().upper()
+            if not dep or not ap:
+                continue
+            try:
+                price_int = int(round(float(price)))
+            except (TypeError, ValueError):
+                continue
+            scopes = [ap]
+            if al:
+                scopes.append(f"{al}:{ap}")
+            code = (dest_code or "").strip().upper()
+            name = _display_name(dest_name or "")
+            for sc in scopes:
+                if code:
+                    fps.add((sc, f"code:{code}", dep, price_int))
+                if name:
+                    fps.add((sc, f"name:{name}", dep, price_int))
+    except Exception as e:
+        print(f"load_recent_sql_fingerprints failed (non-fatal): {e}")
+    return fps
+
+
+def filter_with_stale_alerted(
+    fresh: list,
+    cooldown: dict,
+    *,
+    recent_fingerprints: set[tuple] | None = None,
+) -> tuple[list, list]:
     """Like filter_already_alerted but ALSO returns in-cooldown drops.
 
     Returns (new_fresh, stale_fresh) where stale_fresh contains drops that
@@ -629,37 +1067,45 @@ def filter_with_stale_alerted(fresh: list, cooldown: dict) -> tuple[list, list]:
     """
     new = []
     stale = []
+    skipped_fp = []
     now_hk = _now_hk()
     for d in fresh:
         key = d.get("route_key") or d.get("dest")
         entry = cooldown.get(key)
-        if entry is None:
-            new.append(d)
+        if entry is not None:
+            last_dt = _cooldown_alerted(entry)
+            if last_dt is not None:
+                age = now_hk - last_dt
+                if age < COOLDOWN_DEDUP_WINDOW:
+                    # Hermes 2026-09-27: only surface in the 📌 block for
+                    # STALE_DISPLAY_WINDOW. After that the entry stays in the
+                    # cooldown dict (so we don't re-fire) but drops out of the
+                    # hourly report. The report is meant to feel current;
+                    # showing the same 24 routes verbatim for 24h was noise.
+                    if age < STALE_DISPLAY_WINDOW:
+                        age_min = int(age.total_seconds() / 60)
+                        if age_min >= 60:
+                            d["_stale_age"] = f"{round(age_min / 60)}小時前"
+                        else:
+                            d["_stale_age"] = f"{age_min}分鐘前"
+                        stale.append(d)
+                    continue
+        if recent_fingerprints and any(fp in recent_fingerprints for fp in _deal_dedup_keys(d)):
+            skipped_fp.append(key)
             continue
-        last_dt = _cooldown_alerted(entry)
-        if last_dt is not None:
-            age = now_hk - last_dt
-            if age < COOLDOWN_DEDUP_WINDOW:
-                # Hermes 2026-09-27: only surface in the 📌 block for
-                # STALE_DISPLAY_WINDOW. After that the entry stays in the
-                # cooldown dict (so we don't re-fire) but drops out of the
-                # hourly report. The report is meant to feel current;
-                # showing the same 24 routes verbatim for 24h was noise.
-                if age < STALE_DISPLAY_WINDOW:
-                    age_min = int(age.total_seconds() / 60)
-                    if age_min >= 60:
-                        age_h_int = age_min // 60
-                        age_m_rem = age_min % 60
-                        d["_stale_age"] = f"{age_h_int}h{age_m_rem:02d}m前"
-                    else:
-                        d["_stale_age"] = f"{age_min}m前"
-                    stale.append(d)
-                continue
         new.append(d)
+    if skipped_fp:
+        print(f"  dedup(route+date+price): {len(skipped_fp)} route(s) already alerted within {int(COOLDOWN_DEDUP_WINDOW.total_seconds()/3600)}h, skipping: {skipped_fp}")
     return new, stale
 
 
-def filter_already_alerted(fresh: list, cooldown: dict, today: str | None = None) -> list:
+def filter_already_alerted(
+    fresh: list,
+    cooldown: dict,
+    today: str | None = None,
+    *,
+    recent_fingerprints: set[tuple] | None = None,
+) -> list:
 # Hermes 2026-09-23: 持續跌價 section
     """Drop any Fresh entries whose route_key was alerted within COOLDOWN_DEDUP_WINDOW,
     OR whose (price, pct, amount) tuple matches a previously alerted entry
@@ -698,37 +1144,41 @@ def filter_already_alerted(fresh: list, cooldown: dict, today: str | None = None
     out = []
     skipped_window = []
     skipped_phantom = []
+    skipped_fp = []
     now_hk = _now_hk()
     for d in fresh:
         key = d.get("route_key") or d.get("dest")
         entry = cooldown.get(key)
 
-        if entry is None:
-            out.append(d)
+        if entry is not None:
+            # Bug B: rolling time-window dedup.
+            last_dt = _cooldown_alerted_at(entry)
+            if last_dt is not None:
+                age = now_hk - last_dt
+                if age < COOLDOWN_DEDUP_WINDOW:
+                    skipped_window.append(key)
+                    continue
+
+            # Bug C: phantom-repeat detection via price fingerprint.
+            # Only check against entries within COOLDOWN_WINDOW (24h) — older
+            # stamps have GC'd their fingerprint anyway via mark_alerted().
+            if last_dt is not None:
+                age = now_hk - last_dt
+                if age <= COOLDOWN_WINDOW and is_phantom_repeat(d, entry):
+                    skipped_phantom.append(key)
+                    continue
+
+        if recent_fingerprints and any(fp in recent_fingerprints for fp in _deal_dedup_keys(d)):
+            skipped_fp.append(key)
             continue
-
-        # Bug B: 6h rolling time-window dedup.
-        last_dt = _cooldown_alerted_at(entry)
-        if last_dt is not None:
-            age = now_hk - last_dt
-            if age < COOLDOWN_DEDUP_WINDOW:
-                skipped_window.append(key)
-                continue
-
-        # Bug C: phantom-repeat detection via price fingerprint.
-        # Only check against entries within COOLDOWN_WINDOW (24h) — older
-        # stamps have GC'd their fingerprint anyway via mark_alerted().
-        if last_dt is not None:
-            age = now_hk - last_dt
-            if age <= COOLDOWN_WINDOW and is_phantom_repeat(d, entry):
-                skipped_phantom.append(key)
-                continue
 
         out.append(d)
     if skipped_window:
         print(f"  cooldown: {len(skipped_window)} route(s) alerted within {int(COOLDOWN_DEDUP_WINDOW.total_seconds()/3600)}h, skipping: {skipped_window}")
     if skipped_phantom:
         print(f"  phantom-repeat: {len(skipped_phantom)} route(s) re-firing with identical (price, pct, amount), skipping: {skipped_phantom}")
+    if skipped_fp:
+        print(f"  dedup(route+date+price): {len(skipped_fp)} route(s) already alerted within {int(COOLDOWN_DEDUP_WINDOW.total_seconds()/3600)}h, skipping: {skipped_fp}")
     # Hermes 2026-09-27 (Bug F): cap fresh list to FRESH_DROP_TOP_N after
     # the cooldown/phantom filter so the user-visible section stays bounded,
     # even though extract_deals now over-fetches to give non-cooldown drops
@@ -755,7 +1205,7 @@ def write_alert_to_sql(alert: dict) -> None:
     import sqlite3 as _sqlite3
     from datetime import datetime as _dt, timedelta as _td
     
-    db_path = os.path.expanduser("~/.cache/comparetiger/drop_alerts.db")
+    db_path = ALERTS_DB_PATH
     detected_at = alert["detected_at"]
     if isinstance(detected_at, str):
         detected_dt = _dt.fromisoformat(detected_at)
@@ -824,9 +1274,11 @@ def mark_alerted(route_keys: list, cooldown: dict, *, alert_payload: dict | None
     (already-stamped) routes keep their original ts so the timer
     counts up correctly across hourly cron fires.
     """
-    now_iso = _now_hk().isoformat()
+    now_hk = _now_hk()
+    now_iso = now_hk.isoformat()
     new = dict(cooldown)
     payload = alert_payload or {}
+    alerted_set = set(route_keys)
 
     def _existing_ts(entry) -> str:
         if isinstance(entry, str):
@@ -836,19 +1288,22 @@ def mark_alerted(route_keys: list, cooldown: dict, *, alert_payload: dict | None
         return ""
 
     for k in route_keys:
-        existing_ts = _existing_ts(new.get(k))
-        if existing_ts:
-            # Route is already in cooldown — keep original timestamp
+        existing_dt = _cooldown_alerted_at(new.get(k))
+        if existing_dt is not None and (now_hk - existing_dt) < COOLDOWN_DEDUP_WINDOW:
+            # Route is still actively in cooldown — keep original timestamp
             # so the 📌 display timer increments hour-over-hour.
             continue
         fingerprint = payload.get(k)
         if fingerprint:
-            new[k] = {
+            stamped = {
                 "ts": now_iso,
                 "price": fingerprint.get("price"),
                 "pct": fingerprint.get("drop_pct"),
                 "amount": fingerprint.get("drop_amount"),
             }
+            if fingerprint.get("dep"):
+                stamped["dep"] = fingerprint.get("dep")
+            new[k] = stamped
         else:
             new[k] = now_iso
 
@@ -928,22 +1383,28 @@ def mark_alerted(route_keys: list, cooldown: dict, *, alert_payload: dict | None
         per_airline_ts = _existing_ts(per_airline_entry) if isinstance(per_airline_entry, dict) else ""
         hkg_base_ts = existing_entry.get("ts", "")
         if per_airline_ts and hkg_base_ts and per_airline_ts > hkg_base_ts:
-            new[base] = {
+            bumped = {
                 "ts": now_iso,
                 "price": existing_entry.get("price"),
                 "pct": existing_entry.get("pct"),
                 "amount": existing_entry.get("amount"),
             }
+            if existing_entry.get("dep"):
+                bumped["dep"] = existing_entry.get("dep")
+            new[base] = bumped
             bumped_hkg_base_keys.add(base)
     # Garbage-collect entries older than COOLDOWN_WINDOW so the file
-    # stays small. Daily-cadence cooldown means we only need yesterday's
-    # entries around to suppress "same calendar day" re-fires, but we
-    # keep COOLDOWN_WINDOW (24h) of slack so a route stamped late at
-    # night still has its entry through the next day's window.
-    cutoff = (_now_hk() - COOLDOWN_WINDOW).isoformat()
-
-    new = {k: v for k, v in new.items() if _existing_ts(v) >= cutoff}
-    return new
+    # stays small. Never delete any entry that was just alerted in this run.
+    cutoff_dt = now_hk - COOLDOWN_WINDOW
+    kept = {}
+    for k, v in new.items():
+        if k in alerted_set:
+            kept[k] = v
+            continue
+        entry_dt = _cooldown_alerted_at(v)
+        if entry_dt is not None and entry_dt >= cutoff_dt:
+            kept[k] = v
+    return kept
 
 
 # ---------- Deal extraction ----------
@@ -970,10 +1431,12 @@ def extract_deals(data: dict, *, departure: str, fresh_min_pct: float, stable_mi
       Yesterday's price = dates[0].history.1d.price (THIS date's own baseline)
       Drop = today_price - yest_price              (negative = price went down)
 
-      Only fire when dates[0] has its OWN history.1d baseline. NO
+      Only fire 🔥/📌 when dates[0] has its OWN real history.1d
+      baseline (not missing, empty, or fallback=True). NO
       destination-level min. NO 4d/7d fallback — per-date comparison
-      is meaningless across dates. If history.1d is missing, skip
-      the route entirely (no phantom "vs昨日 -X元").
+      is meaningless across dates. If history.1d is missing or is a
+      fallback stand-in, do not compute a drop; the route may still
+      appear under 🟢 if it qualifies on typical.
 
       User constraint: "1 alert a day" — the daily cadence + 24h
       cooldown together mean each route fires at most once per HK
@@ -1020,7 +1483,15 @@ def extract_deals(data: dict, *, departure: str, fresh_min_pct: float, stable_mi
         # no 4d/7d fallback (those would let a sibling date with a
         # different history dilute the answer).
         hist = today_cd.get("history") or {}
-        yest_low = (hist.get("1d") or {}).get("price") or 0
+        h1d = hist.get("1d") or {}
+        # Hermes 2026-11-14: treat fallback=True (copied 4d/7d stand-in)
+        # or missing/empty 1d as "no yesterday baseline". Do not compute
+        # a drop or include the route in 🔥 / 📌 from that 1d. Routes may
+        # still appear under 🟢 if they qualify on typical.
+        if not h1d or h1d.get("fallback"):
+            yest_low = 0
+        else:
+            yest_low = h1d.get("price") or 0
 
         # Hermes 2026-09-23: yest is OPTIONAL. The fresh (vs昨日) section
         # needs it; the stable (vs typical) section does NOT. Previously
@@ -1050,7 +1521,16 @@ def extract_deals(data: dict, *, departure: str, fresh_min_pct: float, stable_mi
             flight = today_cd.get("flight") or {}
             airline = (flight.get("airline") or "").lstrip("_")
             fresh.append({
+                **_trip_fields(today_cd),
+                "label": _display_name(dest_name),
+                "typical": typical,
                 "dest": dest_name,
+                # Hermes 2026-10-28: carry the IATA code explicitly. The
+                # route_key is a DISPLAY string and the SZX exporter
+                # writes a bare Chinese name (no " (IATA)" suffix), so
+                # parsing dest_code back out of the route_key truncated
+                # Chinese names to 3 chars ("胡志明市" -> "胡志明").
+                "code": (r.get("destination") or {}).get("code", ""),
                 "price": today_low,
                 "dep": f"{month_short(today_cd['month'])}{today_cd['day']}日",
                 "airline": airline,
@@ -1065,7 +1545,12 @@ def extract_deals(data: dict, *, departure: str, fresh_min_pct: float, stable_mi
             flight = today_cd.get("flight") or {}
             airline = (flight.get("airline") or "").lstrip("_")
             stable.append({
+                **_trip_fields(today_cd),
+                "label": _display_name(dest_name),
+                "typical": typical,
                 "dest": dest_name,
+                # Hermes 2026-10-28: see the note on the fresh dict above.
+                "code": (r.get("destination") or {}).get("code", ""),
                 "price": today_low,
                 "dep": f"{month_short(today_cd['month'])}{today_cd['day']}日",
                 "airline": airline,
@@ -1108,28 +1593,19 @@ def fmt_drop(d: dict) -> str:
     the fresh list with no actual delta, we hide the line rather than
     show a noisy "vs昨日 0元 +0.0%".
     """
-    airline = d["airline"] or "—"
-    base = (
-        f"🔥 {d['dest']}\n"
-        f"   HK${d['price']:,.0f} {d['dep']} {airline}\n"
-    )
+    base = _title("🔥", d) + "\n" + _price_line(d) + "\n"
     if d.get("drop_amount", 0) != 0:
         return (
             base
-            + f"   vs昨日 {d['drop_amount']:+.0f}元 ({d['drop_pct']:+.1f}%)"
-            + f" · 低典型 {d['typical_savings']:.0f}%"
+            + f"   比昨日平 HK${abs(d['drop_amount']):,.0f}（{d['drop_pct']:+.1f}%）"
+            + f" · {_typical_line(d)}"
         )
-    return base + f"   低典型 {d['typical_savings']:.0f}%"
+    return base + f"   {_typical_line(d)}"
 
 
 def fmt_stable(d: dict) -> str:
     """🟢 Stable deal block — shows typical discount only, no vs昨日 line."""
-    airline = d["airline"] or "—"
-    return (
-        f"🟢 {d['dest']}\n"
-        f"   HK${d['price']:,.0f} {d['dep']} {airline}\n"
-        f"   低典型 {d['typical_savings']:.0f}%"
-    )
+    return _title("🟢", d) + "\n" + _price_line(d) + "\n" + f"   {_typical_line(d)}"
 
 
 # ---------- UO-only (Hong Kong Express) drops ----------
@@ -1178,6 +1654,10 @@ def extract_uo_drops(data: dict, departure: str, fresh_min_pct: float) -> list:
         yest = None
         for cd in candidates:
             h1d = (cd.get("history") or {}).get("1d") or {}
+            # Hermes 2026-11-14: skip missing/empty or fallback=True 1d
+            # (4d/7d stand-in is not a real yesterday baseline).
+            if not h1d or h1d.get("fallback"):
+                continue
             yp = h1d.get("price")
             if yp and yp > 0:
                 chosen = cd
@@ -1192,6 +1672,8 @@ def extract_uo_drops(data: dict, departure: str, fresh_min_pct: float) -> list:
             continue
         flight = chosen.get("flight") or {}
         out.append({
+            **_trip_fields(chosen),
+            "label": _display_name(dest_name),
             "dest": dest_name,
             "code": (r.get("destination") or {}).get("code", ""),
             "price": today_low,
@@ -1212,16 +1694,13 @@ def fmt_uo_drop(d: dict) -> str:
 
     Format: "✈️🔥 曼谷 (BKK)\\n   UO HK$1,587 11月18日 17:50 UO 716\\n   vs昨日 -93元 (-5.5%)"
     """
-    flt = d.get("flight_no") or "—"
+    flt = d.get("flight_no") if d.get("flight_no") not in (None, "", "—") else ""
     time = d.get("dep_time") or ""
-    flt_label = f"UO {flt}" + (f" {time}" if time else "")
-    base = (
-        f"✈️🔥 {d['dest']}\n"
-        f"   UO HK${d['price']:,.0f} {d['dep']} {flt_label}\n"
-    )
+    extra = " ".join(x for x in (flt, time) if x)
+    base = _title("✈️🔥", d) + "\n" + _price_line({**d, "airline_zh": "香港快運"}) + (f" {extra}" if extra else "") + "\n"
     if d.get("drop_amount", 0) != 0:
-        return base + f"   vs昨日 {d['drop_amount']:+.0f}元 ({d['drop_pct']:+.1f}%)"
-    return base + f"   vs昨日 持平"
+        return base + f"   比昨日平 HK${abs(d['drop_amount']):,.0f}（{d['drop_pct']:+.1f}%）"
+    return base + "   同昨日一樣"
 
 
 def fmt_airport_block(
@@ -1230,6 +1709,7 @@ def fmt_airport_block(
     uo_drops: list | None = None,
     stale: list | None = None,
     departure: str = "",
+    top_n: int | None = None,
 ) -> str:
     """Build one airport's section (HKG or SZX).
 
@@ -1240,6 +1720,9 @@ def fmt_airport_block(
     default we show all of them.
     """
     lines = [f"{emoji} {label} · {total_routes} 條路線 · {_hkt_ts_from_iso(generated)}"]
+    if top_n is not None:
+        stable = stable[:top_n]
+        uo_drops = (uo_drops or [])[:top_n]
 
     if not fresh and not stable and not uo_drops and not stale:
         lines.append("   ⏳ 暫無符合條件嘅劈價（需累積更多歷史數據）")
@@ -1251,19 +1734,20 @@ def fmt_airport_block(
         # non-cooldown drops a chance to survive the dedup filter, so the
         # caller may pass in more than FRESH_DROP_TOP_N. Truncate here so
         # the user's message stays bounded.
-        lines.append(f"   🔥 今日跌咗 ({min(len(fresh), FRESH_DROP_TOP_N)} 條)")
-        for d in fresh[:FRESH_DROP_TOP_N]:
+        cap = min(FRESH_DROP_TOP_N, top_n or FRESH_DROP_TOP_N)
+        lines.append(f"   🔥 今日跌咗 ({min(len(fresh), cap)} 條)")
+        for d in fresh[:cap]:
             lines.append(fmt_drop(d))
         lines.append("")
 
     if uo_drops:
-        lines.append(f"   ✈️ UO 獨家跌價 ({len(uo_drops)} 條)")
+        lines.append(f"   ✈️ 香港快運跌價 ({len(uo_drops)} 條)")
         for d in uo_drops:
             lines.append(fmt_uo_drop(d))
         lines.append("")
 
     if stable:
-        lines.append(f"   🟢 平過典型 ({len(stable)} 條)")
+        lines.append(f"   🟢 比平時平 ({len(stable)} 條)")
         for d in stable:
             lines.append(fmt_stable(d))
 
@@ -1275,42 +1759,257 @@ def fmt_airport_block(
         # a floating section between airports).
         lines.append("")
         header_label = departure if departure else label.split()[-1]
-        lines.append("   📌 " + header_label + " 持續跌價 (" + str(min(len(stale), STALE_DROP_TOP_N)) + " 條 · 已 alert)")
-        for d in stale[:STALE_DROP_TOP_N]:
+        stale_cap = min(STALE_DROP_TOP_N, top_n or STALE_DROP_TOP_N)
+        lines.append("   📌 " + header_label + " 仍然係低價 (" + str(min(len(stale), stale_cap)) + " 條 · 之前已通知)")
+        for d in stale[:stale_cap]:
             age_label = d.get("_stale_age", "")
-            airline = d.get("airline", "") or "—"
-            dest = d["dest"]
-            price = d["price"]
-            dep = d["dep"]
-            base = (
-                "📌 " + dest + "\n"
-                "   HK$" + format(price, ",.0f") + " " + dep + " " + airline + "\n"
-            )
+            base = _title("📌", d) + "\n" + _price_line(d) + "\n"
+            tail = f" · 首次通知 {age_label}" if age_label else ""
             if d.get("drop_amount", 0) != 0:
-                drop_amount = d["drop_amount"]
-                drop_pct = d["drop_pct"]
-                typical_savings = d["typical_savings"]
                 lines.append(
                     base
-                    + "   vs昨日 " + format(drop_amount, "+.0f") + "元 ("
-                    + format(drop_pct, "+.1f") + "%)"
-                    + " · 低典型 " + format(typical_savings, ".0f") + "%"
-                    + " · " + age_label
+                    + f"   比昨日平 HK${abs(d['drop_amount']):,.0f}（{d['drop_pct']:+.1f}%）"
+                    + f" · {_typical_line(d)}" + tail
                 )
             else:
-                typical_savings = d["typical_savings"]
-                lines.append(
-                    base
-                    + "   低典型 " + format(typical_savings, ".0f") + "%"
-                    + " · " + age_label
-                )
+                lines.append(base + f"   {_typical_line(d)}" + tail)
 
     return "\n".join(lines)
 
 
 # ---------- Main ----------
 
-def build_message(hkg_data, szx_data, cx_data=None, uo_data=None, cooldown: dict | None = None) -> str:
+def _run_recheck_subprocess(origin: str, dest: str, dep: str, ret: str) -> dict:
+    """Run recheck_price.py (same folder) and return its JSON result."""
+    import subprocess
+    script = os.path.join(os.path.dirname(os.path.realpath(__file__)), "recheck_price.py")
+    venv_py = os.path.expanduser("~/.venvs/fli/bin/python")
+    py = os.environ.get("FLI_PYTHON") or (venv_py if os.path.exists(venv_py) else sys.executable)
+    try:
+        out = subprocess.run([py, script, origin, dest, dep, ret], capture_output=True,
+                             text=True, timeout=RECHECK_TIMEOUT_S, check=False)
+        line = (out.stdout or "").strip().splitlines()[-1:] or ["{}"]
+        return json.loads(line[0])
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "reason": "timeout"}
+    except Exception as e:
+        return {"ok": False, "reason": f"runner: {type(e).__name__}"}
+
+
+def _scanner_throttle_state() -> str:
+    """Non-empty reason when the NAS scanner says Google is throttling us.
+
+    The Mac and the UGREEN share one public IP, so a live re-check while the
+    scanner is throttled only extends the throttle. Reads the shared scan gate
+    and the IP-ban list over the LAN; any failure returns "" (re-check runs,
+    and still stops at the first blocked answer).
+    """
+    if os.environ.get("FLIGHT_RECHECK_GATE", "1") == "0":
+        return ""
+    import subprocess
+    key = os.path.expanduser("~/.ssh/ugreen_nas")
+    if not os.path.exists(key):
+        return ""
+    try:
+        out = subprocess.run(
+            ["ssh", "-i", key, "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+             "openclaw@192.168.50.35",
+             "cat /volume1/flight-scanner/.scan_gate.json; echo; echo ---; "
+             "cat /volume1/flight-scanner/.proxy_ip_bans.json"],
+            capture_output=True, text=True, timeout=15,
+        ).stdout
+        gate_txt, _, bans_txt = out.partition("---")
+        try:
+            gate = json.loads(gate_txt.strip() or "{}")
+        except ValueError:
+            gate = {}
+        if gate.get("state") == "closed":
+            return "scan gate closed (" + str(gate.get("reason", ""))[:80] + ")"
+        try:
+            bans = json.loads(bans_txt.strip() or "{}")
+        except ValueError:
+            bans = {}
+        nas = bans.get("nas") if isinstance(bans, dict) else None
+        if isinstance(nas, dict) and float(nas.get("until_epoch", 0)) > datetime.now(timezone.utc).timestamp():
+            return "home IP (nas) in throttle cooldown"
+    except Exception:
+        return ""
+    return ""
+
+
+class Rechecker:
+    """Live re-check of shown prices before the daily summary.
+
+    `runner(origin, dest_code, dep_iso, ret_iso) -> {"ok", "price"|"reason"}`.
+    Keeps a budget, and stops early when fli is missing or Google blocks us,
+    so a broken checker never empties the report.
+    """
+
+    def __init__(self, runner=None, budget: int = RECHECK_MAX, gone_pct: float = RECHECK_GONE_PCT):
+        self.runner = runner or _run_recheck_subprocess
+        self.budget = budget
+        self.gone_pct = gone_pct
+        self.disabled_reason = ""
+        self.blocked = 0
+        self.log: list = []
+
+    def check(self, d: dict, origin: str) -> bool:
+        """Return False if the price is gone; may update `d` in place."""
+        if self.disabled_reason or self.budget <= 0:
+            return True
+        code, dep, ret = (d.get("code") or "").upper(), d.get("dep_iso"), d.get("ret_iso")
+        if len(code) != 3 or not dep or not ret:
+            return True
+        self.budget -= 1
+        res = self.runner(origin, code, dep, ret) or {}
+        old = float(d.get("price") or 0)
+        tag = f"{origin}→{code} {dep}/{ret} HK${old:,.0f}"
+        if not res.get("ok"):
+            reason = str(res.get("reason") or "unknown")
+            self.log.append(f"{tag}: kept (check failed: {reason})")
+            if reason.startswith("import") or reason.startswith("runner"):
+                self.disabled_reason = reason
+            elif reason in ("blocked", "timeout") or reason.startswith("error"):
+                self.blocked += 1
+                if self.blocked >= 1:  # one block is enough: do not tax a throttled home IP
+                    self.disabled_reason = reason
+            return True
+        new = float(res["price"])
+        if old > 0 and new < old * 0.4:
+            # Far below the scanned price: more likely a wrong currency or a
+            # parse problem than a real fare. Keep the scanned line as is.
+            self.log.append(f"{tag}: kept (re-check HK${new:,.0f} looks wrong)")
+            return True
+        if old > 0 and new > old * (1 + self.gone_pct / 100):
+            self.log.append(f"{tag}: GONE (now HK${new:,.0f}) — dropped")
+            return False
+        self.log.append(f"{tag}: ok (now HK${new:,.0f})")
+        d["rechecked"] = True
+        if old > 0 and abs(new - old) >= 1:
+            if d.get("drop_amount"):
+                yest = old - d["drop_amount"]
+                diff = new - yest
+                if yest > 0 and diff < 0:
+                    d["drop_amount"], d["drop_pct"] = diff, diff / yest * 100
+                else:
+                    d["drop_amount"], d["drop_pct"] = 0, 0.0
+            d["price"] = new
+            if d.get("typical"):
+                d["typical_savings"] = (d["typical"] - new) / d["typical"] * 100
+        return True
+
+    def take(self, cands: list, n: int, origin: str) -> list:
+        """First `n` candidates whose price survives the re-check."""
+        out = []
+        for d in cands:
+            if len(out) >= n:
+                break
+            if self.check(d, origin):
+                out.append(d)
+        return out
+
+
+def _fresh_enough(lst: list, now: datetime | None = None) -> list:
+    """Drop 📌 lines whose price was last verified too long ago."""
+    keep = []
+    for d in lst or []:
+        age = _verified_age_h(d, now)
+        if age is not None and age > STALE_MAX_VERIFIED_AGE_H:
+            print(f"  📌 skip {d.get('route_key') or d.get('dest')}: price {age:.0f}h old")
+            continue
+        keep.append(d)
+    return keep
+
+
+def load_report_state() -> dict:
+    try:
+        with open(REPORT_STATE_PATH, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except Exception as e:
+        print(f"load_report_state failed (non-fatal): {e}")
+        return {}
+
+
+def save_report_state(state: dict) -> None:
+    try:
+        os.makedirs(os.path.dirname(REPORT_STATE_PATH), exist_ok=True)
+        tmp = f"{REPORT_STATE_PATH}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(state, fh, ensure_ascii=False, indent=1)
+        os.replace(tmp, REPORT_STATE_PATH)
+    except Exception as e:
+        print(f"report state save failed (non-fatal): {e}")
+
+
+def report_mode(state: dict, now: datetime | None = None, force: str | None = None) -> str:
+    """'summary' once a day at/after SUMMARY_HOUR HKT (or with no state yet), else 'delta'."""
+    if force in ("summary", "delta"):
+        return force
+    now = now or _now_hk()
+    if not state.get("seen"):
+        return "summary"
+    if now.hour >= SUMMARY_HOUR and state.get("last_summary_date") != now.strftime("%Y-%m-%d"):
+        return "summary"
+    return "delta"
+
+
+def _is_item_new(d: dict, seen: dict, now: datetime, *, always_new: bool = False) -> bool:
+    """Return True if deal `d` has not been seen recently or dropped >= RENEW_DROP_PCT."""
+    if always_new:
+        return True
+    key = d.get("route_key") or d.get("dest")
+    prev = seen.get(key)
+    if not prev:
+        return True
+    try:
+        prev_ts = datetime.fromisoformat(prev.get("ts"))
+    except Exception:
+        prev_ts = None
+    prev_price = prev.get("price") or 0
+    if prev_ts is None or now - prev_ts > SEEN_FORGET:
+        return True
+    if prev_price and d["price"] <= prev_price * (1 - RENEW_DROP_PCT / 100):
+        return True
+    return False
+
+
+def _mark_new(items: list, state: dict, now: datetime, *, always_new: bool = False) -> None:
+    """Tag items with _new and record ONLY these rendered items in state['seen']."""
+    seen = state.setdefault("seen", {})
+    for d in items:
+        key = d.get("route_key") or d.get("dest")
+        prev = seen.get(key)
+        is_new = _is_item_new(d, seen, now, always_new=always_new)
+        d["_new"] = is_new
+        if is_new or not prev:
+            seen[key] = {"price": d["price"], "ts": now.isoformat()}
+        else:
+            seen[key] = {"price": prev.get("price", d["price"]), "ts": now.isoformat()}
+
+
+def build_message(hkg_data, szx_data, cx_data=None, uo_data=None, cooldown: dict | None = None,
+                  *, mode: str = "summary", state: dict | None = None,
+                  recent_fingerprints: set[tuple] | None = None,
+                  rechecker: "Rechecker | None" = None) -> tuple[str, dict]:
+    """Build the Telegram report and return `(msg, rendered_items)`.
+
+    mode='summary': full daily list (top SECTION_TOP_N per section).
+    mode='delta': only items that are new since the last runs; returns ("", rendered_items)
+    when nothing is new (caller then skips the send).
+
+    `state` is updated in place ONLY for deals actually included in `msg` (post-`_worth()`
+    and post-`SECTION_TOP_N` truncation). `rendered_items` carries those exact deals so
+    callers stamp cooldown and SQL only for what was actually sent.
+    """
+    if szx_data and not data_is_fresh(szx_data, SZX_MAX_DATA_AGE):
+        print(
+            "  SZX data stale/invalid "
+            f"(generated={(szx_data or {}).get('generated')!r}); omitting SZX block"
+        )
+        szx_data = None
     if cx_data and not data_is_fresh(cx_data, CX_MAX_DATA_AGE):
         print(
             "  CX data stale/invalid "
@@ -1323,18 +2022,21 @@ def build_message(hkg_data, szx_data, cx_data=None, uo_data=None, cooldown: dict
             f"(generated={(uo_data or {}).get('generated')!r}); omitting UO block"
         )
         uo_data = None
+
     hkg_fresh, hkg_stable = extract_deals(
         hkg_data,
         departure="HKG",
         fresh_min_pct=FRESH_DROP_MIN_PCT,
         stable_min_pct=STABLE_DEAL_MIN_PCT,
     )
-    szx_fresh, szx_stable = extract_deals(
-        szx_data,
-        departure="SZX",
-        fresh_min_pct=FRESH_DROP_MIN_PCT,
-        stable_min_pct=STABLE_DEAL_MIN_PCT,
-    )
+    szx_fresh, szx_stable = ([], [])
+    if szx_data:
+        szx_fresh, szx_stable = extract_deals(
+            szx_data,
+            departure="SZX",
+            fresh_min_pct=FRESH_DROP_MIN_PCT,
+            stable_min_pct=STABLE_DEAL_MIN_PCT,
+        )
 
     # Hermes 2026-06-30: cooldown now compares against COOLDOWN_WINDOW (24h)
     # instead of "same HK calendar day" — see filter_already_alerted. The
@@ -1342,17 +2044,23 @@ def build_message(hkg_data, szx_data, cx_data=None, uo_data=None, cooldown: dict
     hkg_stale = []
     szx_stale = []
     if cooldown is not None:
-        hkg_fresh, hkg_stale = filter_with_stale_alerted(hkg_fresh, cooldown)
-        szx_fresh, szx_stale = filter_with_stale_alerted(szx_fresh, cooldown)
+        hkg_fresh, hkg_stale = filter_with_stale_alerted(
+            hkg_fresh, cooldown, recent_fingerprints=recent_fingerprints
+        )
+        if szx_data:
+            szx_fresh, szx_stale = filter_with_stale_alerted(
+                szx_fresh, cooldown, recent_fingerprints=recent_fingerprints
+            )
 
-        # Hermes 2026-06-30: HK Express-only drops (Approach A — UO at the new
+    # Hermes 2026-06-30: HK Express-only drops (Approach A — UO at the new
     # low). Subject to the same 24h cooldown as the main fresh section so
     # a UO drop that already fired today doesn't re-alert every hour.
     hkg_uo = extract_uo_drops(hkg_data, "HKG", FRESH_DROP_MIN_PCT)
-    szx_uo = extract_uo_drops(szx_data, "SZX", FRESH_DROP_MIN_PCT)
+    szx_uo = extract_uo_drops(szx_data, "SZX", FRESH_DROP_MIN_PCT) if szx_data else []
     if cooldown is not None:
-        hkg_uo = filter_already_alerted(hkg_uo, cooldown)
-        szx_uo = filter_already_alerted(szx_uo, cooldown)
+        hkg_uo = filter_already_alerted(hkg_uo, cooldown, recent_fingerprints=recent_fingerprints)
+        if szx_data:
+            szx_uo = filter_already_alerted(szx_uo, cooldown, recent_fingerprints=recent_fingerprints)
 
     hkg_total = len((hkg_data or {}).get("results") or [])
     szx_total = len((szx_data or {}).get("results") or [])
@@ -1376,17 +2084,16 @@ def build_message(hkg_data, szx_data, cx_data=None, uo_data=None, cooldown: dict
             stable_min_pct=STABLE_DEAL_MIN_PCT,
         )
         if cooldown is not None:
-            cx_fresh, cx_stale = filter_with_stale_alerted(cx_fresh, cooldown)
+            cx_fresh, cx_stale = filter_with_stale_alerted(
+                cx_fresh, cooldown, recent_fingerprints=recent_fingerprints
+            )
     cx_total = len((cx_data or {}).get("results") or [])
     cx_generated = (cx_data or {}).get("generated", "")
 
     # UO (HK Express) — fourth block. export_all_dates_airline.py normalizes
     # the UO SQLite table to the same shape as all_dates.json, so
-    # extract_deals works as-is. Each cheapestDate already has flight.airline
-    # stamped so extract_uo_drops() can also pick vs昨日 drops. We dedupe so a
-    # deal appearing in both fresh and stable doesn't double-print.
+    # extract_deals works as-is.
     uo_fresh, uo_stable = ([], [])
-    uo_drop_only = []
     uo_stale = []
     if uo_data:
         uo_fresh, uo_stable = extract_deals(
@@ -1395,41 +2102,114 @@ def build_message(hkg_data, szx_data, cx_data=None, uo_data=None, cooldown: dict
             fresh_min_pct=FRESH_DROP_MIN_PCT,
             stable_min_pct=STABLE_DEAL_MIN_PCT,
         )
-        # build_message will pass uo_data through extract_uo_drops again below
-        # for the vs昨日 signal — easier than threading two flags, so reuse
-        # the same hkg/szx-style uo_drops arg on the airport block. Strip them
-        # from the main fresh list to avoid double-alerting when the same
-        # route appears as a daily drop AND a vs昨日 drop.
-        uo_drop_only = []  # currently unused — vs昨日 handled by fmt_airport_block
         if cooldown is not None:
-            uo_fresh, uo_stale = filter_with_stale_alerted(uo_fresh, cooldown)
+            uo_fresh, uo_stale = filter_with_stale_alerted(
+                uo_fresh, cooldown, recent_fingerprints=recent_fingerprints
+            )
             uo_stable = filter_already_alerted(uo_stable, cooldown)
     uo_total = len((uo_data or {}).get("results") or [])
     uo_generated = (uo_data or {}).get("generated", "")
 
-    parts = [
-        "🦅 CompareTiger 機票快訊",
-        "對比昨日最低價 + 歷史典型價 · 每小時更新",
-        "",
-        fmt_airport_block("🇭🇰 香港 HKG", "🛫", hkg_fresh, hkg_stable, hkg_generated, hkg_total, uo_drops=hkg_uo, stale=hkg_stale, departure="HKG"),
-        "",
-        fmt_airport_block("🇨🇳 深圳 SZX", "🛫", szx_fresh, szx_stable, szx_generated, szx_total, uo_drops=szx_uo, stale=szx_stale, departure="SZX"),
+    state = state if state is not None else {}
+    now = _now_hk()
+    # Forget entries not seen for 2 days before checking newness.
+    seen = state.setdefault("seen", {})
+    for k in list(seen):
+        try:
+            if now - datetime.fromisoformat(seen[k]["ts"]) > SEEN_FORGET * 2:
+                del seen[k]
+        except Exception:
+            del seen[k]
+
+    block_specs = [
+        ("hkg", "🇭🇰 香港出發", hkg_fresh, hkg_stable, hkg_generated, hkg_total, hkg_uo, hkg_stale, "HKG"),
     ]
+    if szx_data:
+        block_specs.append(("szx", "🇨🇳 深圳出發", szx_fresh, szx_stable, szx_generated, szx_total, szx_uo, szx_stale, "SZX"))
     if cx_data:
-        parts += [
-            "",
-            fmt_airport_block("✈️ 國泰 CX", "🛫", cx_fresh, cx_stable, cx_generated, cx_total, stale=cx_stale, departure="CX"),
-        ]
+        block_specs.append(("cx", "✈️ 國泰", cx_fresh, cx_stable, cx_generated, cx_total, None, cx_stale, "國泰"))
     if uo_data:
-        parts += [
-            "",
-            fmt_airport_block("✈️ 港快 UO", "🛫", uo_fresh, uo_stable, uo_generated, uo_total, stale=uo_stale, departure="UO"),
-        ]
-    parts += [
-        "",
-        "💡 跌價 = 今日最平比昨日最平低 · 平典型 = 今日最平比歷史中位數低",
-    ]
-    return "\n".join(parts)
+        block_specs.append(("uo", "✈️ 香港快運", uo_fresh, uo_stable, uo_generated, uo_total, None, uo_stale, "香港快運"))
+
+    def _worth(lst):
+        return [d for d in (lst or []) if (d.get("typical_savings") or 0) >= FRESH_SHOW_MIN_TYPICAL_PCT]
+
+    rendered_items = {
+        "hkg_fresh": [],
+        "szx_fresh": [],
+        "cx_fresh": [],
+        "uo_fresh": [],
+        "hkg_uo": [],
+        "szx_uo": [],
+        "hkg_stable": [],
+        "szx_stable": [],
+        "cx_stable": [],
+        "uo_stable": [],
+    }
+    fresh_cap = min(FRESH_DROP_TOP_N, SECTION_TOP_N)
+
+    if mode == "delta":
+        rendered = []
+        for bkey, label, fr, st, gen, tot, uo_d, _stale, dep in block_specs:
+            # Fresh drops / UO drops are already cooldown-filtered: anything
+            # surviving _worth() is new, capped to SECTION_TOP_N.
+            fr_shown = _worth(fr)[:fresh_cap]
+            uo_shown = _worth(uo_d)[:SECTION_TOP_N] if uo_d is not None else []
+            st_shown = [d for d in st if _is_item_new(d, seen, now)][:SECTION_TOP_N]
+            if not (fr_shown or st_shown or uo_shown):
+                continue
+            _mark_new(fr_shown, state, now, always_new=True)
+            _mark_new(uo_shown, state, now, always_new=True)
+            _mark_new(st_shown, state, now)
+            rendered_items[f"{bkey}_fresh"].extend(fr_shown)
+            if f"{bkey}_uo" in rendered_items:
+                rendered_items[f"{bkey}_uo"].extend(uo_shown)
+            rendered_items[f"{bkey}_stable"].extend(st_shown)
+            rendered += ["", fmt_airport_block(
+                label, "🛫", fr_shown, st_shown, gen, tot,
+                uo_drops=uo_shown, stale=None,
+                departure=dep, top_n=SECTION_TOP_N,
+            ).rstrip()]
+        if not rendered:
+            return "", rendered_items
+        msg = "\n".join(
+            ["🦅 CompareTiger 機票快訊 · 新優惠", "只列新出現或再跌 3% 以上嘅價錢 · 每日 9:00 總結"]
+            + rendered
+            + ["", "💡 來回機票價 · 平時 = 歷史中位數 · 價錢會變，訂前請再查"]
+        )
+        return msg, rendered_items
+
+    state["last_summary_date"] = now.strftime("%Y-%m-%d")
+    parts = ["🦅 CompareTiger 機票快訊 · 每日總結", "對比昨日最低價同平時價 · 之後每小時只發新優惠"]
+    for bkey, label, fr, st, gen, tot, uo_d, stl, dep in block_specs:
+        stl = _fresh_enough(stl, now)
+        if rechecker is not None and dep in ("HKG", "SZX"):
+            # Exact-date live check, all airlines — only meaningful for the
+            # all-airline HKG/SZX blocks (CX / UO prices are airline-specific).
+            fr_shown = rechecker.take(_worth(fr), fresh_cap, dep)
+            st_shown = rechecker.take(st, SECTION_TOP_N, dep)
+            stl_shown = rechecker.take(_worth(stl), STALE_SUMMARY_TOP_N, dep)
+        else:
+            fr_shown = _worth(fr)[:fresh_cap]
+            st_shown = st[:SECTION_TOP_N]
+            stl_shown = _worth(stl)[:STALE_SUMMARY_TOP_N]
+        uo_shown = _worth(uo_d)[:SECTION_TOP_N] if uo_d is not None else None
+        _mark_new(fr_shown, state, now, always_new=True)
+        if uo_shown:
+            _mark_new(uo_shown, state, now, always_new=True)
+        _mark_new(st_shown, state, now)
+        rendered_items[f"{bkey}_fresh"].extend(fr_shown)
+        if uo_shown and f"{bkey}_uo" in rendered_items:
+            rendered_items[f"{bkey}_uo"].extend(uo_shown)
+        rendered_items[f"{bkey}_stable"].extend(st_shown)
+        parts += ["", fmt_airport_block(
+            label, "🛫", fr_shown, st_shown, gen, tot,
+            uo_drops=uo_shown,
+            stale=stl_shown,
+            departure=dep, top_n=SECTION_TOP_N,
+        ).rstrip()]
+    parts += ["", "💡 來回機票價 · 平時 = 歷史中位數 · 🆕 = 新出現 · 價錢會變，訂前請再查"]
+    return "\n".join(parts), rendered_items
 
 
 def _collect_alerted_route_keys(
@@ -1457,7 +2237,129 @@ def _collect_alerted_route_keys(
     return keys
 
 
+def record_rendered_alerts(
+    rendered_items: dict,
+    cooldown: dict,
+    *,
+    export_json: bool = True,
+) -> tuple[dict, int]:
+    """Stamp cooldown and write SQL rows ONLY for deals actually included in the sent message.
+
+    Deals cut by `_worth()` or `SECTION_TOP_N` (or omitted due to stale blocks) are absent
+    from `rendered_items` and therefore never stamped or persisted.
+    """
+    hkg_fresh = rendered_items.get("hkg_fresh") or []
+    szx_fresh = rendered_items.get("szx_fresh") or []
+    hkg_uo = rendered_items.get("hkg_uo") or []
+    szx_uo = rendered_items.get("szx_uo") or []
+    cx_fresh = rendered_items.get("cx_fresh") or []
+    uo_fresh = rendered_items.get("uo_fresh") or []
+
+    alerted_keys = _collect_alerted_route_keys(
+        hkg_fresh, szx_fresh,
+        hkg_uo=hkg_uo, szx_uo=szx_uo,
+        cx_fresh=cx_fresh, uo_fresh=uo_fresh,
+    )
+    if not alerted_keys:
+        return cooldown, 0
+
+    alert_payload = {}
+    for d in (hkg_fresh + szx_fresh + hkg_uo + szx_uo + cx_fresh + uo_fresh):
+        if d.get("route_key"):
+            alert_payload[d["route_key"]] = {
+                "price": d.get("price"),
+                "drop_pct": d.get("drop_pct"),
+                "drop_amount": d.get("drop_amount"),
+                "dep": d.get("dep"),
+            }
+
+    # Persist cooldown immediately after Telegram send (before SQLite / subprocess work)
+    # to narrow the post-send crash window.
+    updated_cooldown = mark_alerted(alerted_keys, cooldown, alert_payload=alert_payload)
+    save_cooldown(updated_cooldown)
+    print(f"Cooldown updated: {len(alerted_keys)} routes stamped")
+
+    # Hermes 2026-10-21 (Bug V): write ONLY rendered MAIN-section fresh alerts
+    # (hkg_fresh + szx_fresh + cx_fresh) to drop_alerts.db; skip UO-only blocks.
+    import re as _re
+    sql_written = 0
+    now_hk_iso = _now_hk().isoformat()
+    for d in (hkg_fresh + szx_fresh + cx_fresh):
+        rk = d.get("route_key")
+        if not rk:
+            continue
+        price = d.get("price")
+        if price is None:
+            continue
+        _parts = rk.split("→")
+        if _parts and ":" in _parts[0]:
+            _parts[0] = _parts[0].split(":", 1)[1]
+        rk_airport = _parts[0] if _parts else "HKG"
+        if len(_parts) >= 3 and _parts[1] in ("UO", "CX", "HKE"):
+            rk_rest = "→".join(_parts[2:])
+        else:
+            rk_rest = "→".join(_parts[1:]) if len(_parts) > 1 else ""
+        _m = _re.search(r"^(.*?)\s*\(([A-Z]{3})\)\s*$", rk_rest)
+        if _m:
+            rk_dest_name = _m.group(1).strip()
+            rk_dest_code = _m.group(2)
+        else:
+            rk_dest_name = rk_rest
+            rk_dest_code = (d.get("code") or "").strip().upper()
+            if not rk_dest_code:
+                rk_dest_code = rk_rest[:3].upper() if rk_rest else ""
+        drop_amount = d.get("drop_amount")
+        drop_pct = d.get("drop_pct")
+        write_alert_to_sql({
+            "airport": rk_airport,
+            "airline": (d.get("airline") or "").lstrip("_"),
+            "dest_code": rk_dest_code,
+            "dest_name": rk_dest_name,
+            "region": d.get("region"),
+            "price": price,
+            "old_price": (price or 0) + abs(drop_amount or 0) if drop_amount else None,
+            "drop_amount": abs(drop_amount) if drop_amount else None,
+            "drop_pct": abs(drop_pct) if drop_pct else None,
+            "dep_date": d.get("dep_date"),
+            "dep_date_label": d.get("dep"),
+            "detected_at": now_hk_iso,
+        })
+        sql_written += 1
+    print(f"SQL alerts written: {sql_written}")
+
+    if export_json:
+        try:
+            import subprocess as _sp
+            _sp.run(
+                ["python3", "/Users/roger/flight-deals-app/scripts/export_alerts_to_json.py"],
+                check=False, timeout=10,
+                capture_output=True,
+            )
+        except Exception as _e:
+            print(f"alert JSON export failed (non-fatal): {_e}")
+
+    return updated_cooldown, sql_written
+
+
 def main():
+    lock_fh = None
+    if "--preview" not in sys.argv:
+        acquired, lock_fh = _acquire_run_lock()
+        if not acquired:
+            print("Another send_flight_report instance is already running — skipping")
+            return 0
+    try:
+        return _main_body()
+    finally:
+        if lock_fh is not None:
+            try:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+                lock_fh.close()
+            except Exception:
+                pass
+
+
+def _main_body():
     # Hermes 2026-07-27: pull the freshest data from NAS before generating
     # the report. Previously sync_flightdeals.sh ran on a 5-min launchd
     # timer, but that plist was deleted in the 2026-06-22 refactor, so
@@ -1502,206 +2404,90 @@ def main():
     )
     cx = load_json(os.path.join(DATA_DIR, "all_dates_cx.json"))
     uo = load_json(os.path.join(DATA_DIR, "all_dates_uo.json"))
+    skip_send = "--dry-run" in sys.argv or os.environ.get("FLIGHT_DRY_RUN", "") in ("1", "true", "TRUE")
+    stale_notice = _stale_scan_notice(hkg, szx)
+    if stale_notice:
+        if not _stale_notice_allowed():
+            print(f"Scan data stale (>2h) — notice already sent within 6h, suppressing ({stale_notice})")
+            return 0
+        print(f"--- stale notice ({len(stale_notice)} chars) ---")
+        print(stale_notice)
+        print("--- end ---")
+        if "--preview" in sys.argv:
+            print("[preview] not sending, not updating stale state")
+            return 0
+        if skip_send:
+            print("[dry-run] not sending, recording stale state")
+            _record_stale_notice_sent(generated=(hkg or {}).get("generated", ""))
+            return 0
+        if send_telegram(stale_notice):
+            print("Stale notice sent OK")
+            _record_stale_notice_sent(generated=(hkg or {}).get("generated", ""))
+            return 0
+        print("Stale notice send FAILED")
+        return 1
+
     if not hkg or not hkg.get("results"):
         print("No HKG data — skipping send")
         return 0
 
+    # Primary scan data is fresh again — reset stale-notice cooldown so the next
+    # distinct outage alerts promptly instead of being silenced by a prior outage.
+    if "--preview" not in sys.argv:
+        _clear_stale_notice_state()
+
     cooldown = load_cooldown()
     cooldown = migrate_legacy_cooldown(cooldown)
-    msg = build_message(hkg, szx, cx, uo, cooldown=cooldown)
+    recent_fingerprints = load_recent_sql_fingerprints()
+    report_state = load_report_state()
+    forced = "summary" if "--summary" in sys.argv else ("delta" if "--delta" in sys.argv else None)
+    mode = report_mode(report_state, force=forced)
+    rechecker = None
+    if mode == "summary" and RECHECK_ENABLED and "--no-recheck" not in sys.argv:
+        rechecker = Rechecker()
+        # Claude 2026-12-15: the scan gate is about the old calendar RPC. The
+        # re-check loads the public page, which answered 8/8 while that RPC was
+        # refused on the same IP. It still stops at the first blocked answer.
+        _gate = _scanner_throttle_state()
+        if _gate:
+            print("scanner note (re-check still runs): " + _gate)
+    msg, rendered_items = build_message(
+        hkg, szx, cx, uo,
+        cooldown=cooldown, mode=mode, state=report_state,
+        recent_fingerprints=recent_fingerprints,
+        rechecker=rechecker,
+    )
+    if rechecker is not None:
+        print(f"--- live re-check ({RECHECK_MAX - rechecker.budget} calls"
+              + (f", stopped: {rechecker.disabled_reason}" if rechecker.disabled_reason else "") + ") ---")
+        for line in rechecker.log:
+            print("  " + line)
+    if "--preview" in sys.argv:
+        # Roger 2026-12-06: side-effect free preview (no send, no cooldown,
+        # no SQL, no state). --dry-run keeps its old meaning.
+        print(f"--- preview ({mode}, {len(msg)} chars) ---")
+        print(msg or "(nothing new — would not send)")
+        return 0
+    if not msg:
+        print(f"Nothing new this hour ({mode}) — not sending")
+        save_report_state(report_state)
+        return 0
     # Always log to stdout (captured by launchd to /tmp/flight_report.log)
     print(f"--- message ({len(msg)} chars) ---")
     print(msg)
     print("--- end ---")
-    skip_send = "--dry-run" in sys.argv
     if skip_send:
         print("[dry-run] not sending, but still updating cooldown + SQL")
     if skip_send or send_telegram(msg):
         print("Sent OK")
-        # Re-extract fresh lists from the (post-dedup) state of build_message
-        # so we only stamp routes that actually went out in THIS message.
-        # We re-run the cheap extract path to keep main() decoupled from
-        # build_message's internals — the cooldown update is non-critical
-        # so an exception here should not fail the run.
+        if not skip_send:
+            save_report_state(report_state)
         try:
-            hkg_fresh_raw, _ = extract_deals(
-                hkg, departure="HKG",
-                fresh_min_pct=FRESH_DROP_MIN_PCT,
-                stable_min_pct=STABLE_DEAL_MIN_PCT,
+            record_rendered_alerts(
+                rendered_items,
+                cooldown,
+                export_json=not os.environ.get("FLIGHT_ALERTS_DB_PATH"),
             )
-            szx_fresh_raw, _ = extract_deals(
-                szx, departure="SZX",
-                fresh_min_pct=FRESH_DROP_MIN_PCT,
-                stable_min_pct=STABLE_DEAL_MIN_PCT,
-            )
-            cx_fresh_raw = []
-            if cx:
-                cx_fresh_raw, _ = extract_deals(
-                    cx, departure="CX:HKG",
-                    fresh_min_pct=FRESH_DROP_MIN_PCT,
-                    stable_min_pct=STABLE_DEAL_MIN_PCT,
-                )
-            # 2026-09-07: UO is now its own JSON (all_dates_uo.json) generated by
-            # export_all_dates_airline.py. extract_uo_drops(hkg, ...) is left
-            # in place for back-compat (older data shape) but the fresh-drops
-            # list is now read straight from uo_data so the cooldown stamping
-            # actually runs (previously UO repeats fired every hour because
-            # the cooldown path looked in HKG/SZX which don't carry UO
-            # airline stamps).
-            uo_fresh_raw, _ = ([], [])
-            uo_uo_raw = []
-            if uo:
-                uo_fresh_raw, _ = extract_deals(
-                    uo, departure="UO:HKG",
-                    fresh_min_pct=FRESH_DROP_MIN_PCT,
-                    stable_min_pct=STABLE_DEAL_MIN_PCT,
-                )
-                uo_uo_raw = extract_uo_drops(uo, "HKG", FRESH_DROP_MIN_PCT)
-            # 2026-06-30: same 24h-window dedup as in build_message above
-            hkg_fresh = filter_already_alerted(hkg_fresh_raw, cooldown)
-            szx_fresh = filter_already_alerted(szx_fresh_raw, cooldown)
-            hkg_uo_raw_legacy = extract_uo_drops(hkg, "HKG", FRESH_DROP_MIN_PCT)
-            szx_uo_raw_legacy = extract_uo_drops(szx, "SZX", FRESH_DROP_MIN_PCT)
-            hkg_uo_legacy = filter_already_alerted(hkg_uo_raw_legacy, cooldown)
-            szx_uo_legacy = filter_already_alerted(szx_uo_raw_legacy, cooldown)
-            # Merge legacy HKG/SZX UO with new uo_data UO so cooldown covers both
-            uo_combined = uo_uo_raw + hkg_uo_legacy + szx_uo_legacy
-            hkg_uo = hkg_uo_legacy
-            szx_uo = szx_uo_legacy
-            cx_fresh = filter_already_alerted(cx_fresh_raw, cooldown)
-            alerted_keys = _collect_alerted_route_keys(
-                hkg_fresh, szx_fresh, hkg_uo=hkg_uo, szx_uo=szx_uo,
-                cx_fresh=cx_fresh, uo_fresh=uo_fresh_raw, uo_uo=uo_combined,
-            )
-            if alerted_keys:
-                # Hermes 2026-08-15: build the fingerprint payload for
-                # mark_alerted so future runs can detect phantom repeats.
-                # Map: route_key → {price, drop_pct, drop_amount}.
-                # Hermes 2026-09-29: include uo_fresh_raw + uo_combined so
-                # UO alerts (which used to get ts-only stamps because their
-                # route_keys weren't in the payload dict) now capture the
-                # full fingerprint. Without this, the web 持續跌價 view
-                # shows the typicalPrice-derived fallback instead of the
-                # actual alerted amount/pct.
-                alert_payload = {}
-                for d in (hkg_fresh + szx_fresh + hkg_uo + szx_uo + cx_fresh
-                          + uo_fresh_raw + uo_combined):
-                    if d.get("route_key"):
-                        alert_payload[d["route_key"]] = {
-                            "price": d.get("price"),
-                            "drop_pct": d.get("drop_pct"),
-                            "drop_amount": d.get("drop_amount"),
-                        }
-                # Hermes 2026-10-15: write each fresh alert to drop_alerts.db
-                # (the SQL store) so the page's /api/alerts endpoint can
-                # surface it. The key is "YYYYMMDD{airport_2}{airline_2}alert{dest}"
-                # so the same destination alerted by different scanners
-                # gets distinct rows. The cooldown JSON write below stays
-                # for backwards compat with the bot's dedup logic.
-
-                # Hermes 2026-10-21: Bug V (TG-vs-page data drift on UO/CX
-                # filters). The previous loop iterated uo_fresh_raw and
-                # uo_combined alongside hkg_fresh_raw, which produced
-                # TWO SQL rows per destination:
-                #   - `20261021HKalertMNL` (no airline) ← from hkg_fresh_raw's
-                #     drop_amount=-200 stamped with airline=''
-                #   - `20261021HKUOalertMNL` (UO) ← from uo_combined's
-                #     drop_amount=-170 stamped with airline='UO'
-                #
-                # Result: the page's "📌 持續跌價" matches the Telegram
-                # value when the airline filter is "all" (HKG row wins
-                # somehow), but when the user picks "國泰" / "香港快運"
-                # the SQL shows the stale per-airline cooldown stamp
-                # (e.g. MNL -170/-15.4% from 2026-10-18 UO history) instead
-                # of the Telegram's whole-route drop (MNL -200/-17.6% from
-                # the latest HKG export).
-                #
-                # Fix: iterate ONLY the same set the Telegram MAIN section
-                # uses (hkg_fresh_raw + szx_fresh_raw + cx_fresh_raw).
-                # Skip uo_fresh_raw / uo_combined — those are UO-only
-                # vs昨日 signals that correctly show in the dedicated
-                # "✈️ 港快 UO" Telegram block but should NOT stamp the
-                # shared drop_alerts.db (which feeds the unified page
-                # 持續跌價 section).
-                sql_written = 0
-                now_hk_iso = _now_hk().isoformat()
-                # Hermes 2026-10-15: iterate the UNFILTERED fresh lists so we
-                # don't miss routes that the cooldown filter already stamped
-                # (those are exactly the routes the user wants persisted to
-                # SQL so the page can re-display them). alerted_keys is the
-                # POST-filter set, but we want PRE-filter.
-                for d in (hkg_fresh_raw + szx_fresh_raw + cx_fresh_raw):
-                    if not d.get("route_key"):
-                        continue
-                    rk = d["route_key"]
-                    # Already in cooldown? Skip — mark_alerted is idempotent
-                    # (Bug E fix 2026-09-27). The SQL write should also be
-                    # idempotent — INSERT OR REPLACE on key handles it,
-                    # but we still want to skip the work if the alert
-                    # hasn't changed.
-                    fp = alert_payload.get(rk, {})
-                    # route_key is "{airport}→{dest_name} ({dest_code})" with
-                    # optional "UO:" / "CX:" prefix and "→UO→" / "→CX→" infix
-                    # (Bug G handles these in canonical form, but the bot's
-                    # extract paths still produce variant shapes). Parse it
-                    # into (airport, dest_name, dest_code) and use those.
-                    _parts = rk.split("→")
-                    if _parts and ":" in _parts[0]:
-                        _parts[0] = _parts[0].split(":", 1)[1]
-                    rk_airport = _parts[0] if _parts else "HKG"
-                    # Strip "→UO→" / "→CX→" / "→HKE→" infix
-                    if len(_parts) >= 3 and _parts[1] in ("UO", "CX", "HKE"):
-                        rk_rest = "→".join(_parts[2:])
-                    else:
-                        rk_rest = "→".join(_parts[1:]) if len(_parts) > 1 else ""
-                    import re as _re
-                    _m = _re.search(r"^(.*?)\s*\(([A-Z]{3})\)\s*$", rk_rest)
-                    if _m:
-                        rk_dest_name = _m.group(1).strip()
-                        rk_dest_code = _m.group(2)
-                    else:
-                        rk_dest_name = rk_rest
-                        rk_dest_code = rk_rest[:3].upper() if rk_rest else ""
-                    price = fp.get("price")
-                    if price is None:
-                        # Hermes 2026-10-19: fp.price may be None for some
-                        # stable deals where the JSON cooldown was the
-                        # only source. Skip writing the SQL alert so the
-                        # NOT NULL constraint doesn't fire.
-                        continue
-                    write_alert_to_sql({
-                        "airport": rk_airport,
-                        "airline": (d.get("airline") or "").lstrip("_"),
-                        "dest_code": rk_dest_code,
-                        "dest_name": rk_dest_name,
-                        "region": d.get("region"),
-                        "price": price,
-                        "old_price": (price or 0) + abs(fp.get("drop_amount") or 0) if fp.get("drop_amount") else None,
-                        "drop_amount": abs(fp.get("drop_amount")) if fp.get("drop_amount") else None,
-                        "drop_pct": abs(fp.get("drop_pct")) if fp.get("drop_pct") else None,
-                        "dep_date": d.get("dep_date"),
-                        "dep_date_label": d.get("dep"),
-                        "detected_at": now_hk_iso,
-                    })
-                    sql_written += 1
-                print(f"SQL alerts written: {sql_written}")
-                
-                # Hermes 2026-10-15: re-export the JSON immediately so the
-                # page picks up the new alerts within ~5s of the bot's
-                # detection, instead of waiting for the next Vercel deploy
-                # or the next 5-min sync cycle.
-                try:
-                    import subprocess as _sp
-                    _sp.run(
-                        ["python3", "/Users/roger/flight-deals-app/scripts/export_alerts_to_json.py"],
-                        check=False, timeout=10,
-                        capture_output=True,
-                    )
-                except Exception as _e:
-                    print(f"alert JSON export failed (non-fatal): {_e}")
-                
-                save_cooldown(mark_alerted(alerted_keys, cooldown, alert_payload=alert_payload))
-                print(f"Cooldown updated: {len(alerted_keys)} routes stamped")
         except Exception as e:
             print(f"Cooldown update failed (non-fatal): {e}")
         return 0
