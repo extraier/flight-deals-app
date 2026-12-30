@@ -36,6 +36,8 @@ const _app: FirebaseApp =
 
 export const db: Firestore = getFirestore(_app);
 export const auth: Auth = getAuth(_app);
+// Firebase's emails and reset page have no zh-HK text and fall back to English.
+auth.languageCode = 'zh-TW';
 
 /**
  * Returns the UID of whoever is signed in, and signs in anonymously only when
