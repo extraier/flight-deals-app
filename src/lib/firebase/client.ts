@@ -38,20 +38,19 @@ export const db: Firestore = getFirestore(_app);
 export const auth: Auth = getAuth(_app);
 
 /**
- * Sign in anonymously. Returns the user's UID.
- * - Cache promise so multiple components can await safely.
- * - On room creation, the UID is the "user1" or "user2" identifier.
+ * Returns the UID of whoever is signed in, and signs in anonymously only when
+ * nobody is. signInAnonymously() replaces a Google or email user, so it must
+ * not run for them. Only the sign-in in progress is shared: a remembered UID
+ * would be wrong after the user signs in on /match/account.
  */
-let _anonCache: Promise<string> | null = null;
+let _anonSignIn: Promise<string> | null = null;
 export async function ensureAnonAuth(): Promise<string> {
-  if (_anonCache) return _anonCache;
-  _anonCache = new Promise(async (resolve, reject) => {
-    try {
-      const cred = await signInAnonymously(auth);
-      resolve(cred.user.uid);
-    } catch (err) {
-      reject(err);
-    }
-  });
-  return _anonCache;
+  await auth.authStateReady();
+  if (auth.currentUser) return auth.currentUser.uid;
+  _anonSignIn ??= signInAnonymously(auth)
+    .then((cred) => cred.user.uid)
+    .finally(() => {
+      _anonSignIn = null;
+    });
+  return _anonSignIn;
 }

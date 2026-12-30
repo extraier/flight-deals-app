@@ -6,7 +6,7 @@ import Link from 'next/link';
 import { Heart, LogOut, Copy, Users, Sparkles, Moon, Sun } from 'lucide-react';
 import { onAuthStateChanged } from 'firebase/auth';
 import { auth, ensureAnonAuth } from '@/lib/firebase/client';
-import { subscribeRoom, swipe, joinRoom, fetchSpots, fetchAds, type RoomData } from '@/lib/couple/room';
+import { ROOM_UNAVAILABLE, subscribeRoom, swipe, joinRoom, fetchSpots, fetchAds, type RoomData } from '@/lib/couple/room';
 import { buildDeck, filterUnswiped, intersection, sampleSessionSpots, type DeckCard, type SpotCard, type AdCard } from '@/lib/couple/cards';
 import { SwipeDeck } from '@/components/couple/SwipeDeck';
 import { MatchModal } from '@/components/couple/MatchModal';
@@ -59,7 +59,7 @@ export default function RoomPage({ params }: { params: Promise<{ id: string }> }
       .catch((err: unknown) => {
         if (cancelled) return;
         const message = err instanceof Error ? err.message : '';
-        if (message === '房間不存在' || message === '房間已滿') setError(message);
+        if (message === ROOM_UNAVAILABLE) setError(message);
         else setError('加入房間失敗，請稍後再試');
         setLoading(false);
       });
