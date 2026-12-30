@@ -62,24 +62,29 @@ export async function createRoom(uid: string): Promise<string> {
   return roomId;
 }
 
-/** Join an existing room. Throws a Chinese error if the room is full or missing. */
+/**
+ * firestore.rules refuse a room that is missing, full or already started, and
+ * do not say which, so all three share one message.
+ */
+export const ROOM_UNAVAILABLE = '入唔到呢間房：號碼唔啱、房間已滿或者已經開始咗。請對方開過一間新房。';
+
+/** Join an existing room. Throws a Chinese error if the user cannot get in. */
 export async function joinRoom(uid: string, roomId: string): Promise<RoomData> {
   const ref = doc(db, 'coupleRooms', roomId);
   try {
     return await runTransaction(db, async (tx) => {
       const snap = await tx.get(ref);
-      if (!snap.exists()) throw new Error('房間不存在');
+      if (!snap.exists()) throw new Error(ROOM_UNAVAILABLE);
       const data = snap.data() as RoomData;
       const slot = nextJoinSlot(data.user1, data.user2, uid);
       if (slot === 'member') return data;
-      if (slot === 'full') throw new Error('房間已滿');
+      if (slot === 'full') throw new Error(ROOM_UNAVAILABLE);
       tx.update(ref, { [slot]: uid });
       return { ...data, [slot]: uid };
     });
   } catch (err) {
-    if (err instanceof Error && (err.message === '房間不存在' || err.message === '房間已滿')) {
-      throw err;
-    }
+    if (err instanceof Error && err.message === ROOM_UNAVAILABLE) throw err;
+    if ((err as { code?: string } | null)?.code === 'permission-denied') throw new Error(ROOM_UNAVAILABLE);
     throw new Error('加入房間失敗，請稍後再試');
   }
 }
@@ -92,7 +97,8 @@ export function subscribeRoom(
   const ref = doc(db, 'coupleRooms', roomId);
   return onSnapshot(ref, (snap) => {
     if (!snap.exists()) {
-      onUpdate(null);
+      // On a slow connection the empty local cache answers first.
+      if (!snap.metadata.fromCache) onUpdate(null);
       return;
     }
     onUpdate(snap.data() as RoomData);
