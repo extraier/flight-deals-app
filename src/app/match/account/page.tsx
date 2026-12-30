@@ -103,7 +103,7 @@ export default function AccountPage() {
     if (mode === 'signup') {
       const problem = passwordProblem(password, confirmation);
       if (problem) {
-        setError(problem === 'rules' ? '密碼未符合下面嘅要求。' : '兩次輸入嘅密碼唔一致。');
+        setError(problem === 'rules' ? '密碼未符合要求。' : '兩次輸入嘅密碼唔一致。');
         return;
       }
     }
