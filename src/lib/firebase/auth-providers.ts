@@ -14,6 +14,7 @@
 import {
   GoogleAuthProvider,
   createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut as fbSignOut,
@@ -48,6 +49,15 @@ export async function signInWithEmail(
   password: string
 ): Promise<UserCredential> {
   return signInWithEmailAndPassword(auth, email, password);
+}
+
+/** Unknown addresses resolve too, so the form does not reveal who has an account. */
+export async function sendPasswordReset(email: string): Promise<void> {
+  try {
+    await sendPasswordResetEmail(auth, email);
+  } catch (err: unknown) {
+    if ((err as { code?: string }).code !== 'auth/user-not-found') throw err;
+  }
 }
 
 export async function signOut(): Promise<void> {

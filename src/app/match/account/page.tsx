@@ -9,9 +9,16 @@ import {
   signUpWithEmail,
   signInWithEmail,
   signOut,
+  sendPasswordReset,
   isAnonymous,
   providerLabel,
 } from '@/lib/firebase/auth-providers';
+import {
+  checkPassword,
+  passwordProblem,
+  showMismatchHint,
+  type PasswordChecks,
+} from '@/lib/password-rules';
 import { ensureUserProfile } from '@/lib/couple/user-profile';
 import {
   Mail,
@@ -27,12 +34,20 @@ import type { User } from 'firebase/auth';
 
 type Mode = 'login' | 'signup' | null;
 
+const PASSWORD_RULES: Array<[keyof PasswordChecks, string]> = [
+  ['length', '至少 8 個字元'],
+  ['uppercase', '至少 1 個大寫英文字母'],
+  ['special', '至少 1 個特殊符號，例如 ! @ # ?'],
+];
+
 export default function AccountPage() {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
   const [mode, setMode] = useState<Mode>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmation, setConfirmation] = useState('');
+  const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -55,6 +70,8 @@ export default function AccountPage() {
     setError('');
     setEmail('');
     setPassword('');
+    setConfirmation('');
+    setNotice('');
     setMode(null);
   };
 
@@ -78,9 +95,17 @@ export default function AccountPage() {
 
   const handleEmail = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!email || password.length < 6) {
-      setError('請填 email + 密碼（最少 6 位）');
+    setNotice('');
+    if (!email || !password) {
+      setError('請填電郵同密碼。');
       return;
+    }
+    if (mode === 'signup') {
+      const problem = passwordProblem(password, confirmation);
+      if (problem) {
+        setError(problem === 'rules' ? '密碼未符合要求。' : '兩次輸入嘅密碼唔一致。');
+        return;
+      }
     }
     setBusy(true);
     setError('');
@@ -96,12 +121,36 @@ export default function AccountPage() {
         ? '此 email 已被註冊，請用「登入」模式'
         : code === 'auth/invalid-credential'
         ? 'Email 或密碼錯誤'
+        : code === 'auth/weak-password' || code === 'auth/password-does-not-meet-requirements'
+        ? '密碼未符合要求。'
         : e.message || String(err);
       setError(msg);
     } finally {
       setBusy(false);
     }
   };
+
+  const handleReset = async () => {
+    setError('');
+    setNotice('');
+    if (!email) {
+      setError('請先填電郵，再撳「忘記密碼」。');
+      return;
+    }
+    setBusy(true);
+    try {
+      await sendPasswordReset(email.trim());
+      setNotice('如果呢個電郵有帳戶，幾分鐘內會收到重設密碼電郵。記得睇埋垃圾郵件。');
+    } catch (err: unknown) {
+      const code = (err as { code?: string }).code;
+      setError(code === 'auth/invalid-email' ? '電郵格式唔啱。' : '暫時寄唔到電郵，請稍後再試。');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const checks = checkPassword(password);
+  const mismatch = showMismatchHint(password, confirmation);
 
   const handleSignOut = async () => {
     setBusy(true);
@@ -139,6 +188,12 @@ export default function AccountPage() {
           {error && (
             <div className="mb-4 bg-red-50 border border-red-200 text-red-700 text-sm px-3 py-2 rounded-lg">
               {error}
+            </div>
+          )}
+
+          {notice && (
+            <div role="status" className="mb-4 bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm px-3 py-2 rounded-lg">
+              {notice}
             </div>
           )}
 
@@ -241,12 +296,43 @@ export default function AccountPage() {
                         type="password"
                         value={password}
                         onChange={(e) => setPassword(e.target.value)}
-                        placeholder="最少 6 位"
+                        aria-label="密碼"
+                        aria-describedby={mode === 'signup' ? 'password-rules' : undefined}
                         autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
                         className="w-full pl-10 pr-3 py-2.5 bg-gray-50 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-pink-400"
                       />
                     </div>
                   </div>
+                  {mode === 'signup' && (
+                    <>
+                      <ul id="password-rules" className="space-y-0.5 text-xs">
+                        {PASSWORD_RULES.map(([rule, label]) => (
+                          <li key={rule} className={checks[rule] ? 'font-bold text-emerald-700 dark:text-emerald-400' : 'text-gray-600 dark:text-gray-300'}>
+                            <span aria-hidden="true">{checks[rule] ? '✓' : '○'}</span> {label}
+                          </li>
+                        ))}
+                      </ul>
+                      <div>
+                        <label htmlFor="password-confirmation" className="block text-xs font-bold text-gray-700 uppercase mb-1">確認密碼</label>
+                        <div className="relative">
+                          <Lock size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-500" />
+                          <input
+                            id="password-confirmation"
+                            type="password"
+                            value={confirmation}
+                            onChange={(e) => setConfirmation(e.target.value)}
+                            autoComplete="new-password"
+                            aria-invalid={mismatch}
+                            aria-describedby="password-mismatch"
+                            className="w-full pl-10 pr-3 py-2.5 bg-gray-50 border border-gray-200 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-pink-400"
+                          />
+                        </div>
+                        <p id="password-mismatch" aria-live="polite" className="mt-1 text-xs font-bold text-red-700 dark:text-red-400">
+                          {mismatch ? '兩次輸入嘅密碼唔一致。' : ''}
+                        </p>
+                      </div>
+                    </>
+                  )}
                   <button
                     type="submit"
                     disabled={busy}
@@ -254,9 +340,19 @@ export default function AccountPage() {
                   >
                     {busy ? '處理中...' : (mode === 'signup' ? '建立帳戶' : '登入')}
                   </button>
+                  {mode === 'login' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleReset()}
+                      disabled={busy}
+                      className="w-full min-h-11 text-sm font-bold text-pink-600 dark:text-pink-400 underline disabled:opacity-50"
+                    >
+                      忘記密碼？
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => { setMode(null); setError(''); }}
+                    onClick={() => { setMode(null); setError(''); setNotice(''); setConfirmation(''); }}
                     className="w-full text-sm text-gray-500 hover:text-gray-700"
                   >
                     取消
